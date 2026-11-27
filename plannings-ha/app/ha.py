@@ -16,6 +16,14 @@ def _token():
             or env.get("HASSIO_TOKEN") or env.get("HASS_TOKEN") or "")
 
 
+def ws_url():
+    """URL WebSocket déduite de la base REST (…/api -> …/api/websocket)."""
+    base = _base()
+    if base.endswith("/api"):
+        return base[:-4] + "/api/websocket"
+    return base + "/api/websocket"
+
+
 class HA:
     def __init__(self):
         self.base = _base()

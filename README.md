@@ -31,6 +31,10 @@ Même approche que Flow Studio : add-on à ingress, aucun port publié, panneau 
 - **Moteur** avec deux verrous de sécurité :
   - `engine_enabled` **désactivé par défaut** (bouton « Démarrer le moteur ») ;
   - `dry_run` **activé par défaut** : tout est journalisé `[SIMULATION]` sans appeler HA.
+- **Miroir HA** : à chaque sauvegarde, le planning crée / renomme / supprime son helper
+  `input_boolean.planning_ha_<nom>` (renommage = suppression + recréation, l'`entity_id`
+  suit le nom). Supprimer le planning supprime le helper. Le helper est un miroir
+  (utilisable en automatisation/dashboard), il ne pilote pas encore le planning.
 
 ## Sécurité
 
@@ -57,10 +61,11 @@ Même approche que Flow Studio : add-on à ingress, aucun port publié, panneau 
 Aucune dépendance : Python 3 stdlib seulement (image `python:3.12-alpine`).
 
 ```
-python3 tests/sim.py          # 54 tests : API, quart d'heure, multi-entités, couleurs, moteur, ingress
+python3 tests/sim.py          # 64 tests : API, quart d'heure, multi-entités, couleurs, helpers, moteur, ingress
 ```
 
-`tests/mock_ha.py` simule une instance HA (2 clims, prises, lumière, ventilateur) ;
+`tests/mock_ha.py` simule une instance HA (2 clims, prises, lumière, ventilateur) et son
+WebSocket `/api/websocket` (helpers `input_boolean`) ;
 `tests/sim.py` lance le mock + l'app et vérifie que le mode simulation n'émet
 **aucun** appel HA alors que le mode réel émet bien `set_hvac_mode`,
 `set_temperature`, `set_fan_mode`.

@@ -55,6 +55,10 @@ def mock_calls():
     return json.loads(urllib.request.urlopen(MOCK + "_calls").read())
 
 
+def mock_helpers():
+    return json.loads(urllib.request.urlopen(MOCK + "_helpers").read())
+
+
 def mock_reset():
     subprocess.run(["curl", "-s", "-X", "POST", MOCK + "_reset", "-d", "{}"], capture_output=True)
 
@@ -80,7 +84,7 @@ def main():
         code, cfg = req("api/config")
         check("GET api/config", code == 200 and cfg["ha"]["ok"], cfg.get("ha"))
         check("filtre des domaines", cfg["entities_count"] == 5, cfg["entities_count"])
-        check("version 1.2.1", cfg["version"] == "1.2.1", cfg["version"])
+        check("version 1.3.0", cfg["version"] == "1.3.0", cfg["version"])
         code, ents = req("api/entities")
         clim = [e for e in ents["entities"] if e["entity_id"] == CLIM][0]
         check("modes clim lus", "heat_cool" in clim["hvac_modes"] and clim["fan_modes"],
@@ -111,6 +115,26 @@ def main():
               relu["schedule"].get("name"))
         code, missing = req("api/schedules/inexistant", "PUT", {"name": "X"})
         check("renommage id inconnu = 404", code == 404, (code, missing))
+
+        # 2bis. helpers input_boolean miroirs : creation/renommage/suppression auto
+        hs = mock_helpers()
+        names = sorted(h["name"] for h in hs)
+        check("un helper cree par planning", names == ["planning_HA Semaine renommee", "planning_HA Week-end"], names)
+        code, gh = req("api/schedules/%s" % s1["id"])
+        hlp = gh.get("helper") or {}
+        check("miroir expose par l'API", hlp.get("entity_id") == "input_boolean.planning_ha_semaine_renommee", hlp)
+        check("ancien helper supprime au renommage", len(hs) == 2, hs)
+        code, ac = req("api/schedules", "POST", {"name": "Été 2027", "entity_ids": [SWITCH]})
+        check("slug des accents", (ac.get("helper") or {}).get("entity_id") == "input_boolean.planning_ha_ete_2027",
+              ac.get("helper"))
+        req("api/schedules/%s" % ac["schedule"]["id"], "DELETE")
+        check("suppression du planning = suppression du helper", len(mock_helpers()) == 2, mock_helpers())
+        code, dp = req("api/schedules/%s/duplicate" % s1["id"], "POST", {})
+        check("helper cree pour une copie",
+              (dp.get("helper") or {}).get("entity_id") == "input_boolean.planning_ha_semaine_renommee_copie",
+              dp.get("helper"))
+        req("api/schedules/%s" % dp["schedule"]["id"], "DELETE")
+        check("copie supprimee: helper retire", len(mock_helpers()) == 2, mock_helpers())
 
         # ajout / retrait d'entite
         code, ad = req("api/schedules/%s/entities" % s2["id"], "POST", {"entity_id": SWITCH, "op": "add"})
@@ -246,7 +270,7 @@ def main():
 
         # 10. ingress
         code, d = req("api/hassio_ingress/TOK/api/config", headers={"X-Ingress-Path": "/api/hassio_ingress/TOK"})
-        check("ingress: api derriere prefixe", code == 200 and d["version"] == "1.2.1", code)
+        check("ingress: api derriere prefixe", code == 200 and d["version"] == "1.3.0", code)
         r = urllib.request.Request(BASE + "api/hassio_ingress/TOK/style.css",
                                    headers={"X-Ingress-Path": "/api/hassio_ingress/TOK"})
         with urllib.request.urlopen(r) as resp:

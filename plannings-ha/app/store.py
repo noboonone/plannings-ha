@@ -22,6 +22,9 @@ CREATE TABLE IF NOT EXISTS log(
     schedule_id TEXT, message TEXT, ok INTEGER);
 CREATE TABLE IF NOT EXISTS entity_colors(
     entity_id TEXT PRIMARY KEY, color TEXT NOT NULL, updated REAL);
+CREATE TABLE IF NOT EXISTS helper_map(
+    schedule_id TEXT PRIMARY KEY, helper_id TEXT, entity_id TEXT, name TEXT,
+    error TEXT, updated REAL);
 """
 
 
@@ -331,6 +334,40 @@ def delete(sid):
         conn().execute("DELETE FROM schedules WHERE id=?", (sid,))
         conn().execute("DELETE FROM log WHERE schedule_id=?", (sid,))
         conn().commit()
+
+
+# ---------------- helpers input_boolean (miroir HA) ----------------
+
+def get_helper(sid):
+    r = conn().execute("SELECT * FROM helper_map WHERE schedule_id=?", (sid,)).fetchone()
+    if not r:
+        return None
+    return {"schedule_id": r["schedule_id"], "helper_id": r["helper_id"],
+            "entity_id": r["entity_id"], "name": r["name"],
+            "error": r["error"], "updated": r["updated"]}
+
+
+def set_helper(sid, helper_id, entity_id, name, error=None):
+    with _lock:
+        conn().execute("INSERT INTO helper_map(schedule_id,helper_id,entity_id,name,error,updated)"
+                       " VALUES(?,?,?,?,?,?) ON CONFLICT(schedule_id) DO UPDATE SET"
+                       " helper_id=excluded.helper_id, entity_id=excluded.entity_id,"
+                       " name=excluded.name, error=excluded.error, updated=excluded.updated",
+                       (sid, helper_id, entity_id, name, error, now()))
+        conn().commit()
+    return get_helper(sid)
+
+
+def del_helper(sid):
+    with _lock:
+        conn().execute("DELETE FROM helper_map WHERE schedule_id=?", (sid,))
+        conn().commit()
+
+
+def helper_rows():
+    rows = conn().execute("SELECT * FROM helper_map").fetchall()
+    return [{"schedule_id": r["schedule_id"], "helper_id": r["helper_id"],
+             "entity_id": r["entity_id"], "name": r["name"], "error": r["error"]} for r in rows]
 
 
 def log(entity_id, schedule_id, message, ok=True):

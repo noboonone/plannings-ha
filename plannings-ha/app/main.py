@@ -1,11 +1,11 @@
-import datetime, json, mimetypes, os, posixpath, re, sys, urllib.parse
+import datetime, json, mimetypes, os, posixpath, re, sys, threading, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import engine, ha, store
+import engine, ha, helpers, store
 
-VERSION = "1.2.1"
+VERSION = "1.3.0"
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 PORT = int(os.environ.get("PLANNING_PORT") or os.environ.get("INGRESS_PORT") or 8099)
 HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
@@ -86,7 +86,8 @@ class Handler(BaseHTTPRequestHandler):
                 sch = store.update(sid, name=body.get("name"), slots=body.get("slots"),
                                    enabled=body.get("enabled"), entities=body.get("entities"))
                 engine.reset_applied()
-                return self._send(200, {"ok": True, "schedule": sch})
+                info = helpers.sync(sch) if "name" in body else None
+                return self._send(200, {"ok": True, "schedule": sch, "helper": info})
             return self._send(404, {"error": "route inconnue"})
         except ValueError as e:
             return self._send(400, {"error": str(e)})
@@ -98,8 +99,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if p.startswith("/api/schedules/"):
                 sid = p.split("/")[-1]
-                if not store.get_schedule(sid):
+                sch = store.get_schedule(sid)
+                if not sch:
                     return self._send(404, {"error": "planning inconnu"})
+                helpers.remove(sch)
                 store.delete(sid)
                 return self._send(200, {"ok": True})
             return self._send(404, {"error": "route inconnue"})
@@ -141,7 +144,8 @@ class Handler(BaseHTTPRequestHandler):
         if p.startswith("/api/schedules/"):
             sid = p.split("/")[-1]
             sch = store.get_schedule(sid)
-            return self._send(200, {"schedule": sch}) if sch else self._send(404, {"error": "inconnu"})
+            return self._send(200, {"schedule": sch, "helper": store.get_helper(sid)}) if sch \
+                else self._send(404, {"error": "inconnu"})
         if p == "/api/log":
             return self._send(200, {"log": store.tail_log(int((q.get("limit") or ["80"])[0]))})
         if p == "/api/status":
@@ -158,7 +162,8 @@ class Handler(BaseHTTPRequestHandler):
             eids = [e for e in eids if e]
             name = (body.get("name") or "").strip() or "Planning"
             sch = store.create(eids[0] if eids else "", name, entities=eids)
-            return self._send(200, {"ok": True, "schedule": sch})
+            info = helpers.sync(sch)
+            return self._send(200, {"ok": True, "schedule": sch, "helper": info})
         if p == "/api/colors":
             eid = body.get("entity_id")
             color = (body.get("color") or "").strip()
@@ -182,7 +187,8 @@ class Handler(BaseHTTPRequestHandler):
                                         "schedule": store.set_active(sid, bool(body.get("active", True)))})
             if act == "duplicate":
                 dup = store.duplicate(sid, (body.get("name") or sch["name"] + " (copie)").strip())
-                return self._send(200, {"ok": True, "schedule": dup})
+                info = helpers.sync(dup)
+                return self._send(200, {"ok": True, "schedule": dup, "helper": info})
             if act == "entities":
                 eid = body.get("entity_id")
                 if not eid:
@@ -236,9 +242,20 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(404, {"error": "route inconnue"})
 
 
+def _bootstrap_helpers():
+    """Rattrapage : recrée les helpers manquants, purge ceux des plannings supprimés."""
+    import time
+    time.sleep(5)
+    try:
+        helpers.sync_all()
+    except Exception as e:
+        print("sync helpers: %s" % e, flush=True)
+
+
 def main():
     store.conn()
     engine.start()
+    threading.Thread(target=_bootstrap_helpers, daemon=True).start()
     srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     print("Plannings HA %s a l'ecoute sur 0.0.0.0:%d (data=%s)" % (VERSION, PORT, store.DATA_DIR), flush=True)
     srv.serve_forever()
