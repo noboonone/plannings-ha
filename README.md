@@ -3,6 +3,10 @@
 Panneau latéral de planification horaire, multi-entités.
 Même approche que Flow Studio : add-on à ingress, aucun port publié, panneau dans la barre latérale.
 
+## Aperçu
+
+![Panneau Plannings HA — grille semaine 7 jours × 24 h, tuiles par entité et liste des plannings](docs/apercu-plannings.png)
+
 ## Ce que ça fait
 
 - **Un planning peut contenir plusieurs entités** (clim, prises/interrupteurs, lumières,
