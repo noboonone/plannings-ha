@@ -129,14 +129,14 @@ function renderGrid() {
     }
   }
   updateHint();
-  $('chk-enabled').checked = !!(S.plan && S.plan.enabled);
+  $('chk-enabled').checked = !!(S.plan && S.plan.active);
 }
 
 function updateHint() {
   if (!S.plan) { $('hint').textContent = 'aucun planning — clique sur « Nouveau »'; return; }
   const n = Object.keys(S.plan.slots || {}).length;
   $('hint').textContent = S.plan.name + ' · ' + S.plan.entities.length + ' entité(s) · ' +
-    n + ' créneau(x)' + (S.plan.enabled ? '' : ' · désactivé') + (S.plan.active ? ' · moteur' : '');
+    n + ' créneau(x)' + (S.plan.active ? ' · actif' : ' · inactif');
 }
 
 /* ---------------- barre des entités (couleurs) ---------------- */
@@ -208,6 +208,17 @@ function renderPlanList() {
   }
   S.plans.forEach((p) => {
     const row = el('div', 'plan-row' + (S.plan && S.plan.id === p.id ? ' cur' : '') + (p.active ? ' active' : ''));
+    const sw = document.createElement('input');
+    sw.type = 'checkbox';
+    sw.className = 'pact';
+    sw.checked = !!p.active;
+    sw.title = p.active ? 'Désactiver ce planning' : 'Activer ce planning';
+    sw.onclick = (ev) => ev.stopPropagation();
+    sw.onchange = async (ev) => {
+      ev.stopPropagation();
+      const ok = await setPlanActive(p, sw.checked);
+      if (!ok) renderPlanList();
+    };
     const dots = el('div', 'dots');
     p.entities.forEach((eid) => {
       const d = el('span', 'pdot');
@@ -218,7 +229,9 @@ function renderPlanList() {
     main.appendChild(el('div', 'pname', p.name));
     const n = Object.keys(p.slots || {}).length;
     main.appendChild(el('div', 'pmeta',
-      p.entities.map(entityName).join(' · ') + ' — ' + n + ' créneau(x)' + (p.enabled ? '' : ' · désactivé')));
+      (p.entities.length ? p.entities.map(entityName).join(' · ') : 'aucune entité') +
+      ' — ' + n + ' créneau(x)' + (p.active ? ' · actif' : ' · inactif')));
+    row.appendChild(sw);
     row.appendChild(dots);
     row.appendChild(main);
     if (p.active) row.appendChild(el('span', 'pbadge', '★ moteur'));
@@ -233,7 +246,7 @@ function renderPlanSelect() {
   const none = new Option(S.plans.length ? '— choisir un planning —' : '— aucun planning —', '');
   sel.appendChild(none);
   S.plans.forEach((p) => {
-    sel.appendChild(new Option(p.name + (p.active ? '  ★' : '') + (p.enabled ? '' : '  (off)'), p.id));
+    sel.appendChild(new Option(p.name + (p.active ? '  ★' : ''), p.id));
   });
   if (S.plan) sel.value = S.plan.id;
 }
@@ -279,16 +292,9 @@ async function reloadPlan() {
 }
 
 async function recallPlan(id) {
+  // Sélectionner un planning ne l'active plus : on l'ouvre seulement pour l'éditer.
   const p = S.plans.find((x) => x.id === id);
   if (!p) return;
-  if (!p.active) {
-    try {
-      const d = await api('api/schedules/' + id + '/activate', { method: 'POST', body: '{}' });
-      await loadPlans();
-      adoptPlan(d.schedule);
-      return;
-    } catch (e) { alert(e.message); }
-  }
   adoptPlan(p);
 }
 
@@ -300,14 +306,12 @@ async function onPlanSelect() {
 
 /* ---------------- actions planning ---------------- */
 async function newSchedule() {
-  if (!S.entities.length) { alert('Aucune entité pilotable trouvée.'); return; }
   const name = prompt('Nom du nouveau planning :', 'Planning ' + (S.plans.length + 1));
   if (!name) return;
-  const ents = S.plan && S.plan.entities.length ? S.plan.entities : [S.entities[0].entity_id];
-  const d = await api('api/schedules', { method: 'POST', body: JSON.stringify({ name: name, entity_ids: ents }) });
-  const a = await api('api/schedules/' + d.schedule.id + '/activate', { method: 'POST', body: '{}' });
+  // un planning neuf démarre vide : aucune entité liée, aucun créneau, pas activé
+  const d = await api('api/schedules', { method: 'POST', body: JSON.stringify({ name: name }) });
   await loadPlans();
-  adoptPlan(a.schedule);
+  adoptPlan(d.schedule);
 }
 
 async function saveSchedule() {
@@ -336,17 +340,37 @@ async function deleteSchedule() {
   await refreshAll(null);
 }
 
+async function setPlanActive(p, on) {
+  if (on) {
+    const peers = S.plans.filter((o) => o.id !== p.id && o.active &&
+      (o.entities || []).some((e) => (p.entities || []).includes(e)));
+    if (peers.length) {
+      const names = peers.map((o) => '« ' + o.name + ' »').join(', ');
+      if (!confirm(p.name + ' pilote la même entité que ' + names +
+          ', déjà actif. Activer les deux ? Les deux créneaux seront envoyés.')) return false;
+    }
+  }
+  const d = await api('api/schedules/' + p.id + '/active', {
+    method: 'POST', body: JSON.stringify({ active: !!on })
+  });
+  const i = S.plans.findIndex((x) => x.id === p.id);
+  if (i >= 0) S.plans[i] = d.schedule;
+  if (S.plan && S.plan.id === p.id) S.plan = d.schedule;
+  renderAll();
+  return true;
+}
+
 async function toggleEnabled() {
   if (!S.plan) { $('chk-enabled').checked = false; return; }
-  const d = await api('api/schedules/' + S.plan.id, {
-    method: 'PUT', body: JSON.stringify({ enabled: $('chk-enabled').checked })
-  });
-  adoptPlan(d.schedule);
+  if (!(await setPlanActive(S.plan, $('chk-enabled').checked))) {
+    $('chk-enabled').checked = !!S.plan.active;
+  }
 }
 
 /* ---------------- éditeur de créneau ---------------- */
 function openTile(d, h) {
   if (!S.plan) { alert('Crée d\'abord un planning.'); return; }
+  if (!S.plan.entities.length) { alert('Ajoute d\'abord une entité à ce planning (menu sous la grille).'); return; }
   const group = clone(slotGroup(d, h)) || {};
   const present = S.plan.entities.filter((e) => group[e]);
   S.tile = { dow: d, hour: h, group: group };

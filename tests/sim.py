@@ -80,7 +80,7 @@ def main():
         code, cfg = req("api/config")
         check("GET api/config", code == 200 and cfg["ha"]["ok"], cfg.get("ha"))
         check("filtre des domaines", cfg["entities_count"] == 5, cfg["entities_count"])
-        check("version 1.1.0", cfg["version"] == "1.1.0", cfg["version"])
+        check("version 1.2.0", cfg["version"] == "1.2.0", cfg["version"])
         code, ents = req("api/entities")
         clim = [e for e in ents["entities"] if e["entity_id"] == CLIM][0]
         check("modes clim lus", "heat_cool" in clim["hvac_modes"] and clim["fan_modes"],
@@ -108,7 +108,9 @@ def main():
         code, rm = req("api/schedules/%s/entities" % s2["id"], "POST", {"entity_id": SWITCH, "op": "remove"})
         check("retrait entite", SWITCH not in rm["schedule"]["entities"], rm["schedule"]["entities"])
         code, e = req("api/schedules/%s/entities" % s2["id"], "POST", {"entity_id": CLIM, "op": "remove"})
-        check("retrait derniere entite refuse", code == 400, e)
+        check("retrait de la derniere entite autorise", code == 200 and e["schedule"]["entities"] == [], e)
+        code, ad = req("api/schedules/%s/entities" % s2["id"], "POST", {"entity_id": CLIM, "op": "add"})
+        check("entite remise apres vidage", ad["schedule"]["entities"] == [CLIM], ad["schedule"]["entities"])
 
         # 3. creneaux par entite + quart d'heure
         code, _ = req("api/schedules/%s/slot" % s1["id"], "POST",
@@ -143,13 +145,20 @@ def main():
         autos = [e["color"] for e in ents["entities"] if e["entity_id"] in ("light.salon", "fan.ventilateur")]
         check("couleurs auto distinctes", len(set(autos)) == 2, autos)
 
-        # 5. activation : un seul actif parmi les plannings qui partagent une entite
-        req("api/schedules/%s/activate" % s1["id"], "POST", {})
-        code, act = req("api/schedules/%s/activate" % s2["id"], "POST", {})
-        check("planning suivant actif", act["schedule"]["active"] is True)
+        # 5. activation individuelle : chaque planning s'active/se désactive seul
+        code, a1 = req("api/schedules/%s/activate" % s1["id"], "POST", {})
+        check("planning 1 actif", a1["schedule"]["active"] is True and a1["schedule"]["enabled"] is True)
+        code, a2 = req("api/schedules/%s/active" % s2["id"], "POST", {"active": True})
+        check("activation du planning 2", a2["schedule"]["active"] is True)
+        code, lst = req("api/schedules")
+        actives = sorted(s["id"] for s in lst["schedules"] if s["active"])
+        check("deux actifs independants (plus d'exclusivite)", actives == sorted([s1["id"], s2["id"]]), actives)
+        code, off = req("api/schedules/%s/active" % s1["id"], "POST", {"active": False})
+        check("desactivation d'un seul planning", off["schedule"]["active"] is False and off["schedule"]["enabled"] is False)
         code, lst = req("api/schedules")
         actives = [s["id"] for s in lst["schedules"] if s["active"]]
-        check("un seul actif sur l'entite partagee", actives == [s2["id"]], actives)
+        check("le voisin reste actif", actives == [s2["id"]], actives)
+        req("api/schedules/%s/active" % s2["id"], "POST", {"active": False})
         req("api/schedules/%s/activate" % s1["id"], "POST", {})
 
         # 6. migration du format 1.0 (creneau plat = entite du planning)
@@ -227,7 +236,7 @@ def main():
 
         # 10. ingress
         code, d = req("api/hassio_ingress/TOK/api/config", headers={"X-Ingress-Path": "/api/hassio_ingress/TOK"})
-        check("ingress: api derriere prefixe", code == 200 and d["version"] == "1.1.0", code)
+        check("ingress: api derriere prefixe", code == 200 and d["version"] == "1.2.0", code)
         r = urllib.request.Request(BASE + "api/hassio_ingress/TOK/style.css",
                                    headers={"X-Ingress-Path": "/api/hassio_ingress/TOK"})
         with urllib.request.urlopen(r) as resp:
@@ -247,7 +256,10 @@ def main():
         code, _ = req("api/schedules/%s" % s2["id"])
         check("supprime = 404", code == 404)
         code, e = req("api/schedules", "POST", {})
-        check("creation sans entite refusee", code == 400, e)
+        sch_new = e.get("schedule") or {}
+        check("creation d'un planning vide acceptee", code == 200, e)
+        check("planning neuf sans entite et inactif",
+              sch_new.get("entities") == [] and sch_new.get("active") is False, sch_new)
 
         # 12. journal
         code, lg = req("api/log")

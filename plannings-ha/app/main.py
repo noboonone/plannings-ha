@@ -5,7 +5,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import engine, ha, store
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 PORT = int(os.environ.get("PLANNING_PORT") or os.environ.get("INGRESS_PORT") or 8099)
 HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
@@ -149,16 +149,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def _api_post(self, p, body):
         if p == "/api/schedules":
-            eids = body.get("entity_ids") or []
+            eids = body.get("entity_ids")
+            if eids is None:
+                eids = [body.get("entity_id")] if body.get("entity_id") else []
             if not isinstance(eids, list):
                 eids = [eids]
-            if body.get("entity_id") and body["entity_id"] not in eids:
-                eids.append(body["entity_id"])
             eids = [e for e in eids if e]
-            if not eids:
-                raise ValueError("entity_id requis")
             name = (body.get("name") or "").strip() or "Planning"
-            sch = store.create(eids[0], name, entities=eids)
+            sch = store.create(eids[0] if eids else "", name, entities=eids)
             return self._send(200, {"ok": True, "schedule": sch})
         if p == "/api/colors":
             eid = body.get("entity_id")
@@ -177,7 +175,10 @@ class Handler(BaseHTTPRequestHandler):
             if not sch:
                 return self._send(404, {"error": "planning inconnu"})
             if act == "activate":
-                return self._send(200, {"ok": True, "schedule": store.activate(sid)})
+                return self._send(200, {"ok": True, "schedule": store.set_active(sid, True)})
+            if act == "active":
+                return self._send(200, {"ok": True,
+                                        "schedule": store.set_active(sid, bool(body.get("active", True)))})
             if act == "duplicate":
                 dup = store.duplicate(sid, (body.get("name") or sch["name"] + " (copie)").strip())
                 return self._send(200, {"ok": True, "schedule": dup})

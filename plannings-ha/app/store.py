@@ -196,15 +196,17 @@ def active_for(entity_id):
 
 
 def create(entity_id, name, slots=None, entities=None):
-    ents = [e for e in (entities or [entity_id]) if e]
-    if not ents:
-        raise ValueError("entity_id requis")
+    """Crée un planning ; sans entité si `entities` est vide (l'utilisateur ajoute après)."""
+    if entities is None:
+        ents = [e for e in [entity_id] if e]
+    else:
+        ents = [e for e in entities if e]
     sid = uuid.uuid4().hex[:12]
     ts = now()
     with _lock:
         conn().execute("INSERT INTO schedules(id,entity_id,name,enabled,active,slots,entities,created,updated)"
-                       " VALUES(?,?,?,1,0,?,?,?,?)",
-                       (sid, ents[0], name, json.dumps(_clean_slots(slots or {})),
+                       " VALUES(?,?,?,0,0,?,?,?,?)",
+                       (sid, ents[0] if ents else "", name, json.dumps(_clean_slots(slots or {})),
                         json.dumps(ents), ts, ts))
         conn().commit()
     return get_schedule(sid)
@@ -235,14 +237,16 @@ def update(sid, **fields):
         vals.append(json.dumps(_clean_slots(fields["slots"])))
     if "entities" in fields and fields["entities"] is not None:
         ents = [e for e in fields["entities"] if e]
-        if ents:
-            sets.append("entities=?")
-            vals.append(json.dumps(ents))
-            sets.append("entity_id=?")
-            vals.append(ents[0])
+        sets.append("entities=?")
+        vals.append(json.dumps(ents))
+        sets.append("entity_id=?")
+        vals.append(ents[0] if ents else "")
     if "enabled" in fields and fields["enabled"] is not None:
+        v = 1 if fields["enabled"] else 0
         sets.append("enabled=?")
-        vals.append(1 if fields["enabled"] else 0)
+        vals.append(v)
+        sets.append("active=?")
+        vals.append(v)
     if not sets:
         return get_schedule(sid)
     sets.append("updated=?")
@@ -254,20 +258,22 @@ def update(sid, **fields):
     return get_schedule(sid)
 
 
-def activate(sid):
-    """Active un planning : il devient le seul actif parmi ceux qui partagent une entité."""
+def set_active(sid, on=True):
+    """Active/désactive CE planning, indépendamment des autres (plus d'exclusivité)."""
     s = get_schedule(sid)
     if not s:
         return None
-    mine = set(s["entities"])
+    v = 1 if on else 0
     with _lock:
-        for r in conn().execute("SELECT id FROM schedules WHERE active=1").fetchall():
-            o = get_schedule(r["id"])
-            if o and o["id"] != sid and mine & set(o["entities"]):
-                conn().execute("UPDATE schedules SET active=0 WHERE id=?", (o["id"],))
-        conn().execute("UPDATE schedules SET active=1, updated=? WHERE id=?", (now(), sid))
+        conn().execute("UPDATE schedules SET active=?, enabled=?, updated=? WHERE id=?",
+                       (v, v, now(), sid))
         conn().commit()
     return get_schedule(sid)
+
+
+def activate(sid):
+    """Compatibilité : active ce planning sans toucher aux autres."""
+    return set_active(sid, True)
 
 
 def add_entity(sid, entity_id):
@@ -285,8 +291,6 @@ def remove_entity(sid, entity_id):
     if not s:
         return None
     ents = [e for e in s["entities"] if e != entity_id]
-    if not ents:
-        raise ValueError("un planning doit garder au moins une entité")
     slots = {k: {e: a for e, a in g.items() if e != entity_id} for k, g in s["slots"].items()}
     slots = {k: g for k, g in slots.items() if g}
     return update(sid, entities=ents, slots=slots)
@@ -315,15 +319,11 @@ def touch_slot(sid, key, action, entity_id=None):
 
 
 def duplicate(sid, new_name):
+    """Copie un planning ; la copie démarre désactivée (rien ne double sur les entités)."""
     s = get_schedule(sid)
     if not s:
         return None
-    dup = create(s["entity_id"], new_name, s["slots"], s["entities"])
-    if s["active"]:
-        act = activate(dup["id"])
-        if act:
-            dup = act
-    return dup
+    return create(s["entity_id"], new_name, s["slots"], s["entities"])
 
 
 def delete(sid):
