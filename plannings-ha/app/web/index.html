@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plannings HA</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="brand"><span class="dot"></span> Plannings HA</div>
+  <div class="modes">
+    <span id="badge-engine" class="badge">moteur ?</span>
+    <span id="badge-sim" class="badge">?</span>
+    <button id="btn-engine" class="ghost">Moteur ON/OFF</button>
+    <button id="btn-sim" class="ghost">Simulation ON/OFF</button>
+  </div>
+</header>
+
+<main id="view-grid">
+  <section class="toolbar">
+    <label>Entité
+      <select id="sel-entity"></select>
+    </label>
+    <label>Planning
+      <select id="sel-schedule"></select>
+    </label>
+    <button id="btn-new" class="ghost">Nouveau</button>
+    <button id="btn-save" class="primary">Sauvegarder</button>
+    <button id="btn-duplicate" class="ghost">Dupliquer</button>
+    <button id="btn-delete" class="danger">Supprimer</button>
+    <label class="switch"><input type="checkbox" id="chk-enabled"> planning actif</label>
+    <span id="hint" class="hint"></span>
+  </section>
+
+  <section class="grid-wrap">
+    <div id="grid" class="grid"></div>
+  </section>
+
+  <section class="legend">
+    <span class="lg off">Arrêt</span><span class="lg heat">Chauffage</span>
+    <span class="lg cool">Froid</span><span class="lg fan">Ventilation</span>
+    <span class="lg dry">Déshumidification</span><span class="lg auto">Auto</span>
+    <span class="lg none">Aucun créneau</span>
+    <span class="spacer"></span>
+    <button id="btn-log" class="ghost">Journal</button>
+  </section>
+
+  <section id="logbox" class="logbox hidden">
+    <div class="loghead"><strong>Journal du moteur</strong><button id="btn-log-refresh" class="ghost">Rafraîchir</button></div>
+    <pre id="log"></pre>
+  </section>
+</main>
+
+<main id="view-tile" class="hidden">
+  <section class="toolbar">
+    <button id="btn-back" class="ghost">← Retour au planning</button>
+    <span id="tile-title" class="tile-title"></span>
+  </section>
+  <section class="editor">
+    <div class="field">
+      <span class="fname">Action</span>
+      <div id="action-list" class="chips"></div>
+    </div>
+    <div class="field" id="f-temp">
+      <span class="fname">Consigne</span>
+      <div class="temprow">
+        <button class="ghost" data-temp="-0.5">−</button>
+        <input id="in-temp" type="number" step="0.5" min="10" max="30">
+        <button class="ghost" data-temp="0.5">+</button>
+        <span id="temp-max" class="hint"></span>
+      </div>
+    </div>
+    <div class="field" id="f-fan">
+      <span class="fname">Ventilation</span>
+      <select id="in-fan"></select>
+    </div>
+    <div class="field" id="f-preset">
+      <span class="fname">Preset</span>
+      <select id="in-preset"></select>
+    </div>
+    <div class="field">
+      <span class="fname">Raccourcis</span>
+      <div class="chips">
+        <button class="ghost" id="btn-to-day">Appliquer à toute la journée</button>
+        <button class="ghost" id="btn-to-days">Appliquer à tous les jours (même heure)</button>
+      </div>
+    </div>
+    <div class="field">
+      <span class="fname"></span>
+      <div class="chips">
+        <button id="btn-tile-save" class="primary">Enregistrer ce créneau</button>
+        <button id="btn-tile-clear" class="danger">Effacer le créneau</button>
+        <span id="tile-live" class="hint"></span>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script src="app.js"></script>
+</body>
+</html>

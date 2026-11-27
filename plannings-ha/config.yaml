@@ -1,0 +1,25 @@
+name: Plannings HA
+version: "1.0.0"
+slug: plannings_ha
+description: Plannings horaires multi-entités (chauffage, clim, ventilation, prises) — tuiles 24 h, plusieurs plannings sauvegardés, moteur avec mode simulation
+url: https://github.com/noboonone/plannings-ha
+arch:
+  - amd64
+  - aarch64
+startup: application
+boot: auto
+init: false
+ingress: true
+ingress_port: 8099
+homeassistant_api: true
+panel_icon: mdi:calendar-clock
+panel_title: Plannings HA
+panel_admin: false
+ports:
+  8099/tcp: null
+ports_description:
+  8099/tcp: ingress uniquement (aucun port publie)
+environment:
+  TZ: Europe/Paris
+options: {}
+schema: {}

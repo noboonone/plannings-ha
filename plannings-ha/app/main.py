@@ -1,0 +1,199 @@
+import json, mimetypes, os, posixpath, sys, urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import engine, ha, store
+
+VERSION = "1.0.0"
+WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
+PORT = int(os.environ.get("PLANNING_PORT") or os.environ.get("INGRESS_PORT") or 8099)
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "PlanningsHA/" + VERSION
+    protocol_version = "HTTP/1.1"
+
+    # ---------- helpers ----------
+    def _strip(self, path):
+        hdr = self.headers.get("X-Ingress-Path") or self.headers.get("X-Forwarded-Prefix") or ""
+        hdr = hdr.rstrip("/")
+        if hdr and path.startswith(hdr):
+            path = path[len(hdr):] or "/"
+        return posixpath.normpath(urllib.parse.unquote(path)) if path not in ("/", "") else "/"
+
+    def _send(self, code, body, ctype="application/json; charset=utf-8", extra=None):
+        if isinstance(body, (dict, list)):
+            body = json.dumps(body, ensure_ascii=False).encode()
+        elif isinstance(body, str):
+            body = body.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _json_body(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        if not n:
+            return {}
+        try:
+            return json.loads(self.rfile.read(n).decode() or "{}")
+        except Exception:
+            return {}
+
+    def log_message(self, fmt, *args):
+        pass
+
+    # ---------- routes ----------
+    def do_GET(self):
+        p = self._strip(urllib.parse.urlparse(self.path).path)
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        try:
+            if p.startswith("/api/"):
+                return self._api_get(p, q)
+            return self._static(p)
+        except Exception as e:
+            return self._send(500, {"error": str(e)})
+
+    def do_HEAD(self):
+        return self.do_GET()
+
+    def do_POST(self):
+        p = self._strip(urllib.parse.urlparse(self.path).path)
+        body = self._json_body()
+        try:
+            return self._api_post(p, body)
+        except Exception as e:
+            return self._send(500, {"error": str(e)})
+
+    def do_PUT(self):
+        p = self._strip(urllib.parse.urlparse(self.path).path)
+        body = self._json_body()
+        try:
+            sid = p.split("/")[-1]
+            if p.startswith("/api/schedules/"):
+                sch = store.update(sid, name=body.get("name"), slots=body.get("slots"),
+                                   enabled=body.get("enabled"))
+                if not sch:
+                    return self._send(404, {"error": "planning inconnu"})
+                engine.reset_applied()
+                return self._send(200, {"ok": True, "schedule": sch})
+            return self._send(404, {"error": "route inconnue"})
+        except Exception as e:
+            return self._send(500, {"error": str(e)})
+
+    def do_DELETE(self):
+        p = self._strip(urllib.parse.urlparse(self.path).path)
+        try:
+            if p.startswith("/api/schedules/"):
+                sid = p.split("/")[-1]
+                if not store.get_schedule(sid):
+                    return self._send(404, {"error": "planning inconnu"})
+                store.delete(sid)
+                return self._send(200, {"ok": True})
+            return self._send(404, {"error": "route inconnue"})
+        except Exception as e:
+            return self._send(500, {"error": str(e)})
+
+    def _static(self, p):
+        if p == "/":
+            p = "/index.html"
+        fn = os.path.normpath(os.path.join(WEB_DIR, p.lstrip("/")))
+        if not fn.startswith(WEB_DIR) or not os.path.isfile(fn):
+            return self._send(404, {"error": "not found"})
+        ctype = mimetypes.guess_type(fn)[0] or "application/octet-stream"
+        if ctype.startswith("text/") or ctype in ("application/javascript", "application/json"):
+            ctype += "; charset=utf-8"
+        with open(fn, "rb") as f:
+            return self._send(200, f.read(), ctype)
+
+    def _api_get(self, p, q):
+        if p == "/api/health":
+            return self._send(200, {"ok": True, "version": VERSION})
+        if p == "/api/config":
+            probe = ha.HA().probe()
+            return self._send(200, {"version": VERSION, "ha": probe,
+                                    "engine": engine.status(),
+                                    "data_dir": store.DATA_DIR,
+                                    "entities_count": len(ha.entities()) if probe.get("ok") else 0})
+        if p == "/api/entities":
+            return self._send(200, {"entities": ha.entities(force=q.get("force") == ["1"])})
+        if p == "/api/schedules":
+            eid = (q.get("entity_id") or [None])[0]
+            return self._send(200, {"schedules": store.list_schedules(eid)})
+        if p.startswith("/api/schedules/"):
+            sid = p.split("/")[-1]
+            sch = store.get_schedule(sid)
+            return self._send(200, {"schedule": sch}) if sch else self._send(404, {"error": "inconnu"})
+        if p == "/api/log":
+            return self._send(200, {"log": store.tail_log(int((q.get("limit") or ["80"])[0]))})
+        if p == "/api/status":
+            return self._send(200, engine.status())
+        return self._send(404, {"error": "route inconnue"})
+
+    def _api_post(self, p, body):
+        if p == "/api/schedules":
+            eid = body.get("entity_id")
+            if not eid:
+                return self._send(400, {"error": "entity_id requis"})
+            name = (body.get("name") or "").strip() or "Planning"
+            sch = store.create(eid, name)
+            return self._send(200, {"ok": True, "schedule": sch})
+        if p.startswith("/api/schedules/"):
+            parts = p.strip("/").split("/")
+            sid = parts[2]
+            act = parts[3] if len(parts) > 3 else None
+            sch = store.get_schedule(sid)
+            if not sch:
+                return self._send(404, {"error": "planning inconnu"})
+            if act == "activate":
+                return self._send(200, {"ok": True, "schedule": store.activate(sid)})
+            if act == "duplicate":
+                dup = store.duplicate(sid, (body.get("name") or sch["name"] + " (copie)").strip())
+                return self._send(200, {"ok": True, "schedule": dup})
+            if act == "slot":
+                key = body.get("key") or ""
+                action = body.get("action")
+                if not key:
+                    return self._send(400, {"error": "key requis"})
+                engine.reset_applied()
+                return self._send(200, {"ok": True, "schedule": store.touch_slot(sid, key, action)})
+            return self._send(404, {"error": "action inconnue"})
+        if p == "/api/settings":
+            for k in ("engine_enabled", "dry_run"):
+                if k in body:
+                    store.set_setting(k, "1" if body[k] else "0")
+            engine.reset_applied()
+            return self._send(200, {"ok": True, "engine": engine.status()})
+        if p == "/api/apply-now":
+            eid = body.get("entity_id")
+            sch = store.active_for(eid)
+            if not sch:
+                return self._send(400, {"error": "aucun planning actif pour cette entité"})
+            import datetime
+            d = datetime.datetime.now()
+            key = engine.slot_key(d.weekday(), d.hour)
+            action = sch["slots"].get(key)
+            if not action:
+                return self._send(400, {"error": "aucun créneau maintenant (%s)" % key})
+            done = engine.apply_slot(eid, sch, action, reason="test manuel")
+            return self._send(200, {"ok": True, "calls": done,
+                                    "dry_run": store.setting_bool("dry_run")})
+        return self._send(404, {"error": "route inconnue"})
+
+
+def main():
+    store.conn()
+    engine.start()
+    srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+    print("Plannings HA %s a l'ecoute sur 0.0.0.0:%d (data=%s)" % (VERSION, PORT, store.DATA_DIR), flush=True)
+    srv.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

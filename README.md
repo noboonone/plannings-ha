@@ -1,0 +1,58 @@
+# Plannings HA — add-on Home Assistant
+
+Panneau latéral de planification horaire, multi-entités.
+Même approche que Flow Studio : add-on à ingress, aucun port publié, panneau dans la barre latérale.
+
+## Ce que ça fait
+
+- Menu déroulant **Entité** : climatisations, prises/interrupteurs, lumières, ventilateurs,
+  chauffe-eau, humidificateurs, `input_boolean` (5 dernier domaines : marche/arrêt simple).
+- **Planning de la semaine** en tuiles heure par heure (7 jours × 24 h).
+- Clic sur une tuile → **page du créneau** : on/off, chauffage, froid, ventilation,
+  déshumidification, auto, + consigne de température, vitesse de ventilation, preset.
+- Raccourcis : appliquer le réglage à toute la journée, ou à tous les jours pour cette heure.
+- **Plusieurs plannings par entité** (menu déroulant) avec Sauvegarder / Dupliquer / Supprimer,
+  un seul planning « sélectionné » par entité = celui que le moteur applique.
+- **Moteur** avec deux verrous de sécurité :
+  - `engine_enabled` **désactivé par défaut** (bouton « Démarrer le moteur ») ;
+  - `dry_run` **activé par défaut** : tout est journalisé `[SIMULATION]` sans appeler HA.
+
+## Sécurité
+
+- Aucune écriture HA tant que le mode réel n'est pas activé explicitement (double confirmation).
+- Un créneau vide ne fait rien : le planning ne « rattrape » jamais une heure non définie.
+- Un seul appel par changement de créneau (mémoire en process) ; les re-applications
+  au redémarrage réécrivent la même consigne, ce qui est idempotent côté clim.
+- Stockage : `/data/planning.db` (SQLite). Supprimer l'add-on n'efface pas HA.
+
+## Installation
+
+### A. Dépôt d'add-ons (comme Flow Studio)
+1. Pousser ce dossier dans un dépôt git `plannings-ha` (avec `repository.json` à la racine).
+2. HA → Paramètres → Modules complémentaires → Boutique → ⋮ → Dépôts → ajouter l'URL.
+3. Installer « Plannings HA », démarrer. Le panneau apparaît dans la barre latérale.
+
+### B. Add-on local
+1. Copier le dossier `plannings-ha/` dans `/addons/` de HAOS
+   (module Samba ou SSH, mode avancé activé).
+2. Boutique → ⋮ → « Vérifier les mises à jour » → l'add-on apparaît en local → Installer.
+
+## Développement / simulation
+
+Aucune dépendance : Python 3 stdlib seulement (image `python:3.12-alpine`).
+
+```
+python3 tests/sim.py          # 34 tests : API, moteur, ingress, séparation sim/réel
+```
+
+`tests/mock_ha.py` simule une instance HA (2 clims, prises, lumière, ventilateur) ;
+`tests/sim.py` lance le mock + l'app et vérifie que le mode simulation n'émet
+**aucun** appel HA alors que le mode réel émet bien `set_hvac_mode`,
+`set_temperature`, `set_fan_mode`.
+
+## Variables d'environnement (injectées par Supervisor)
+
+- `SUPERVISOR_TOKEN` + base `http://supervisor/core/api` (par défaut, grâce à
+  `homeassistant_api: true`).
+- Surcharges hors add-on : `PLANNING_HA_URL`, `PLANNING_HA_TOKEN`, `PLANNING_DATA_DIR`,
+  `PLANNING_PORT`.

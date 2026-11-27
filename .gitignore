@@ -1,0 +1,4 @@
+tests/_data/
+tests/_ui/
+__pycache__/
+*.pyc
