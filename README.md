@@ -8,6 +8,9 @@ Même approche que Flow Studio : add-on à ingress, aucun port publié, panneau 
 - **Un planning peut contenir plusieurs entités** (clim, prises/interrupteurs, lumières,
   ventilateurs, chauffe-eau, humidificateurs, `input_boolean`) : ajout / retrait depuis la
   page, et chaque entité garde ses propres créneaux.
+- **Un planning neuf démarre vide** : « Nouveau » ne lie aucune entité (ajout explicite après).
+- **Activation par planning** : chaque ligne de la liste porte sa case actif/inactif ; activer un
+  planning ne désactive plus les autres, et sélectionner un planning ne l'active pas.
 - **Planning de la semaine** en tuiles heure par heure (7 jours × 24 h). Une tuile qui porte
   plusieurs entités affiche une bande par entité, chacune à sa couleur.
 - **Créneaux au quart d'heure** : chaque créneau démarre à 00, 15, 30 ou 45 ; le moteur
@@ -50,7 +53,7 @@ Même approche que Flow Studio : add-on à ingress, aucun port publié, panneau 
 Aucune dépendance : Python 3 stdlib seulement (image `python:3.12-alpine`).
 
 ```
-python3 tests/sim.py          # 49 tests : API, quart d'heure, multi-entités, couleurs, moteur, ingress
+python3 tests/sim.py          # 54 tests : API, quart d'heure, multi-entités, couleurs, moteur, ingress
 ```
 
 `tests/mock_ha.py` simule une instance HA (2 clims, prises, lumière, ventilateur) ;
