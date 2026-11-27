@@ -5,7 +5,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import engine, ha, store
 
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 PORT = int(os.environ.get("PLANNING_PORT") or os.environ.get("INGRESS_PORT") or 8099)
 HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
@@ -79,7 +79,8 @@ class Handler(BaseHTTPRequestHandler):
         body = self._json_body()
         try:
             if p.startswith("/api/schedules/"):
-                sid = p.split("/")[3] if len(p.strip("/").split("/")) > 3 else ""
+                _parts = p.strip("/").split("/")
+                sid = _parts[2] if len(_parts) > 2 else ""
                 if not store.get_schedule(sid):
                     return self._send(404, {"error": "planning inconnu"})
                 sch = store.update(sid, name=body.get("name"), slots=body.get("slots"),

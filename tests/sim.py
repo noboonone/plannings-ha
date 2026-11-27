@@ -80,7 +80,7 @@ def main():
         code, cfg = req("api/config")
         check("GET api/config", code == 200 and cfg["ha"]["ok"], cfg.get("ha"))
         check("filtre des domaines", cfg["entities_count"] == 5, cfg["entities_count"])
-        check("version 1.2.0", cfg["version"] == "1.2.0", cfg["version"])
+        check("version 1.2.1", cfg["version"] == "1.2.1", cfg["version"])
         code, ents = req("api/entities")
         clim = [e for e in ents["entities"] if e["entity_id"] == CLIM][0]
         check("modes clim lus", "heat_cool" in clim["hvac_modes"] and clim["fan_modes"],
@@ -101,6 +101,16 @@ def main():
         check("filtre par entite", len(lst["schedules"]) == 2, [s["name"] for s in lst["schedules"]])
         code, lst = req("api/schedules?entity_id=light.salon")
         check("filtre entite absente", len(lst["schedules"]) == 0, lst)
+
+        # renommage (PUT sur /api/schedules/<id>)
+        code, rn = req("api/schedules/%s" % s1["id"], "PUT", {"name": "Semaine renommee"})
+        check("renommage planning", code == 200 and rn["schedule"]["name"] == "Semaine renommee",
+              (code, rn))
+        code, relu = req("api/schedules/%s" % s1["id"])
+        check("nom relu apres renommage", relu["schedule"]["name"] == "Semaine renommee",
+              relu["schedule"].get("name"))
+        code, missing = req("api/schedules/inexistant", "PUT", {"name": "X"})
+        check("renommage id inconnu = 404", code == 404, (code, missing))
 
         # ajout / retrait d'entite
         code, ad = req("api/schedules/%s/entities" % s2["id"], "POST", {"entity_id": SWITCH, "op": "add"})
@@ -236,7 +246,7 @@ def main():
 
         # 10. ingress
         code, d = req("api/hassio_ingress/TOK/api/config", headers={"X-Ingress-Path": "/api/hassio_ingress/TOK"})
-        check("ingress: api derriere prefixe", code == 200 and d["version"] == "1.2.0", code)
+        check("ingress: api derriere prefixe", code == 200 and d["version"] == "1.2.1", code)
         r = urllib.request.Request(BASE + "api/hassio_ingress/TOK/style.css",
                                    headers={"X-Ingress-Path": "/api/hassio_ingress/TOK"})
         with urllib.request.urlopen(r) as resp:
