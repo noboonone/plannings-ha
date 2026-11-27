@@ -1,13 +1,14 @@
-import json, mimetypes, os, posixpath, sys, urllib.parse
+import datetime, json, mimetypes, os, posixpath, re, sys, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import engine, ha, store
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 PORT = int(os.environ.get("PLANNING_PORT") or os.environ.get("INGRESS_PORT") or 8099)
+HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -68,6 +69,8 @@ class Handler(BaseHTTPRequestHandler):
         body = self._json_body()
         try:
             return self._api_post(p, body)
+        except ValueError as e:
+            return self._send(400, {"error": str(e)})
         except Exception as e:
             return self._send(500, {"error": str(e)})
 
@@ -75,15 +78,17 @@ class Handler(BaseHTTPRequestHandler):
         p = self._strip(urllib.parse.urlparse(self.path).path)
         body = self._json_body()
         try:
-            sid = p.split("/")[-1]
             if p.startswith("/api/schedules/"):
-                sch = store.update(sid, name=body.get("name"), slots=body.get("slots"),
-                                   enabled=body.get("enabled"))
-                if not sch:
+                sid = p.split("/")[3] if len(p.strip("/").split("/")) > 3 else ""
+                if not store.get_schedule(sid):
                     return self._send(404, {"error": "planning inconnu"})
+                sch = store.update(sid, name=body.get("name"), slots=body.get("slots"),
+                                   enabled=body.get("enabled"), entities=body.get("entities"))
                 engine.reset_applied()
                 return self._send(200, {"ok": True, "schedule": sch})
             return self._send(404, {"error": "route inconnue"})
+        except ValueError as e:
+            return self._send(400, {"error": str(e)})
         except Exception as e:
             return self._send(500, {"error": str(e)})
 
@@ -122,7 +127,13 @@ class Handler(BaseHTTPRequestHandler):
                                     "data_dir": store.DATA_DIR,
                                     "entities_count": len(ha.entities()) if probe.get("ok") else 0})
         if p == "/api/entities":
-            return self._send(200, {"entities": ha.entities(force=q.get("force") == ["1"])})
+            items = ha.entities(force=q.get("force") == ["1"])
+            cmap = store.resolve_colors([it["entity_id"] for it in items])
+            for it in items:
+                it["color"] = cmap.get(it["entity_id"], store.color_for(it["entity_id"]))
+            return self._send(200, {"entities": items})
+        if p == "/api/colors":
+            return self._send(200, {"palette": store.PALETTE, "colors": store.colors()})
         if p == "/api/schedules":
             eid = (q.get("entity_id") or [None])[0]
             return self._send(200, {"schedules": store.list_schedules(eid)})
@@ -138,12 +149,26 @@ class Handler(BaseHTTPRequestHandler):
 
     def _api_post(self, p, body):
         if p == "/api/schedules":
-            eid = body.get("entity_id")
-            if not eid:
-                return self._send(400, {"error": "entity_id requis"})
+            eids = body.get("entity_ids") or []
+            if not isinstance(eids, list):
+                eids = [eids]
+            if body.get("entity_id") and body["entity_id"] not in eids:
+                eids.append(body["entity_id"])
+            eids = [e for e in eids if e]
+            if not eids:
+                raise ValueError("entity_id requis")
             name = (body.get("name") or "").strip() or "Planning"
-            sch = store.create(eid, name)
+            sch = store.create(eids[0], name, entities=eids)
             return self._send(200, {"ok": True, "schedule": sch})
+        if p == "/api/colors":
+            eid = body.get("entity_id")
+            color = (body.get("color") or "").strip()
+            if not eid:
+                raise ValueError("entity_id requis")
+            if not HEX.match(color):
+                raise ValueError("couleur attendue au format #rrggbb")
+            return self._send(200, {"ok": True, "entity_id": eid,
+                                    "color": store.set_color(eid, color)})
         if p.startswith("/api/schedules/"):
             parts = p.strip("/").split("/")
             sid = parts[2]
@@ -156,13 +181,36 @@ class Handler(BaseHTTPRequestHandler):
             if act == "duplicate":
                 dup = store.duplicate(sid, (body.get("name") or sch["name"] + " (copie)").strip())
                 return self._send(200, {"ok": True, "schedule": dup})
+            if act == "entities":
+                eid = body.get("entity_id")
+                if not eid:
+                    raise ValueError("entity_id requis")
+                if (body.get("op") or "add") == "remove":
+                    out = store.remove_entity(sid, eid)
+                else:
+                    out = store.add_entity(sid, eid)
+                engine.reset_applied()
+                return self._send(200, {"ok": True, "schedule": out})
             if act == "slot":
                 key = body.get("key") or ""
                 action = body.get("action")
                 if not key:
-                    return self._send(400, {"error": "key requis"})
+                    raise ValueError("key requis")
+                if action is not None:
+                    if not isinstance(action, dict) or not action.get("action"):
+                        raise ValueError("action invalide")
+                    if "minute" in action:
+                        try:
+                            m = int(action["minute"])
+                        except Exception:
+                            raise ValueError("minute invalide")
+                        if m not in engine.QUARTERS:
+                            raise ValueError("minute doit être 0, 15, 30 ou 45")
+                        action["minute"] = m
                 engine.reset_applied()
-                return self._send(200, {"ok": True, "schedule": store.touch_slot(sid, key, action)})
+                return self._send(200, {"ok": True,
+                                        "schedule": store.touch_slot(sid, key, action,
+                                                                     body.get("entity_id"))})
             return self._send(404, {"error": "action inconnue"})
         if p == "/api/settings":
             for k in ("engine_enabled", "dry_run"):
@@ -174,13 +222,12 @@ class Handler(BaseHTTPRequestHandler):
             eid = body.get("entity_id")
             sch = store.active_for(eid)
             if not sch:
-                return self._send(400, {"error": "aucun planning actif pour cette entité"})
-            import datetime
+                raise ValueError("aucun planning actif pour cette entité")
             d = datetime.datetime.now()
-            key = engine.slot_key(d.weekday(), d.hour)
-            action = sch["slots"].get(key)
+            action = engine.action_at(sch["slots"], eid, d)
             if not action:
-                return self._send(400, {"error": "aucun créneau maintenant (%s)" % key})
+                raise ValueError("aucun créneau actif maintenant (%s)" %
+                                 engine.slot_key(d.weekday(), d.hour))
             done = engine.apply_slot(eid, sch, action, reason="test manuel")
             return self._send(200, {"ok": True, "calls": done,
                                     "dry_run": store.setting_bool("dry_run")})

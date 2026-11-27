@@ -1,7 +1,7 @@
 name: Plannings HA
-version: "1.0.0"
+version: "1.1.0"
 slug: plannings_ha
-description: Plannings horaires multi-entités (chauffage, clim, ventilation, prises) — tuiles 24 h, plusieurs plannings sauvegardés, moteur avec mode simulation
+description: Plannings horaires multi-entités (chauffage, clim, ventilation, prises) — créneaux au quart d'heure, une couleur par entité, plusieurs plannings sauvegardés, moteur avec mode simulation
 url: https://github.com/noboonone/plannings-ha
 arch:
   - amd64

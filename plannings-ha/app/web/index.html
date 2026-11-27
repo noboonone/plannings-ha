@@ -19,17 +19,14 @@
 
 <main id="view-grid">
   <section class="toolbar">
-    <label>Entité
-      <select id="sel-entity"></select>
-    </label>
     <label>Planning
-      <select id="sel-schedule"></select>
+      <select id="sel-plan"></select>
     </label>
     <button id="btn-new" class="ghost">Nouveau</button>
-    <button id="btn-save" class="primary">Sauvegarder</button>
+    <button id="btn-save" class="primary">Renommer</button>
     <button id="btn-duplicate" class="ghost">Dupliquer</button>
     <button id="btn-delete" class="danger">Supprimer</button>
-    <label class="switch"><input type="checkbox" id="chk-enabled"> planning actif</label>
+    <label class="switch"><input type="checkbox" id="chk-enabled"> appliqué par le moteur</label>
     <span id="hint" class="hint"></span>
   </section>
 
@@ -37,19 +34,26 @@
     <div id="grid" class="grid"></div>
   </section>
 
-  <section class="legend">
-    <span class="lg off">Arrêt</span><span class="lg heat">Chauffage</span>
-    <span class="lg cool">Froid</span><span class="lg fan">Ventilation</span>
-    <span class="lg dry">Déshumidification</span><span class="lg auto">Auto</span>
-    <span class="lg none">Aucun créneau</span>
-    <span class="spacer"></span>
-    <button id="btn-log" class="ghost">Journal</button>
+  <section id="entities-bar" class="entities"></section>
+
+  <section class="plans">
+    <h2>Plannings sauvegardés</h2>
+    <div id="plan-list" class="plan-list"></div>
   </section>
 
   <section id="logbox" class="logbox hidden">
-    <div class="loghead"><strong>Journal du moteur</strong><button id="btn-log-refresh" class="ghost">Rafraîchir</button></div>
+    <div class="loghead"><strong>Journal du moteur</strong>
+      <span>
+        <button id="btn-log-refresh" class="ghost">Rafraîchir</button>
+        <button id="btn-log-close" class="ghost">Fermer</button>
+      </span>
+    </div>
     <pre id="log"></pre>
   </section>
+
+  <div class="footerbar">
+    <button id="btn-log" class="ghost">Journal du moteur</button>
+  </div>
 </main>
 
 <main id="view-tile" class="hidden">
@@ -58,6 +62,26 @@
     <span id="tile-title" class="tile-title"></span>
   </section>
   <section class="editor">
+    <div class="field">
+      <span class="fname">Entité</span>
+      <div class="chips">
+        <select id="sel-slot-entity"></select>
+        <span id="slot-color" class="swatch"></span>
+        <span id="tile-live" class="hint"></span>
+      </div>
+    </div>
+    <div class="field">
+      <span class="fname">Début du créneau</span>
+      <div class="chips">
+        <select id="sel-minute">
+          <option value="0">00 — début d'heure</option>
+          <option value="15">15</option>
+          <option value="30">30</option>
+          <option value="45">45</option>
+        </select>
+        <span class="hint">le moteur applique à partir de ce quart d'heure</span>
+      </div>
+    </div>
     <div class="field">
       <span class="fname">Action</span>
       <div id="action-list" class="chips"></div>
@@ -90,8 +114,7 @@
       <span class="fname"></span>
       <div class="chips">
         <button id="btn-tile-save" class="primary">Enregistrer ce créneau</button>
-        <button id="btn-tile-clear" class="danger">Effacer le créneau</button>
-        <span id="tile-live" class="hint"></span>
+        <button id="btn-tile-clear" class="danger">Effacer pour cette entité</button>
       </div>
     </div>
   </section>

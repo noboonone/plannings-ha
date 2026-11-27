@@ -1,15 +1,27 @@
 'use strict';
 
+/* =========================================================
+   Plannings HA — plannings multi-entités, créneaux au quart
+   d'heure, couleurs par entité, thème Home Assistant.
+   ========================================================= */
+
 const DAYS = ['Lundi','Mardi','Mercredi','Jeudi','Vendredi','Samedi','Dimanche'];
 const DAYS_SHORT = ['Lun','Mar','Mer','Jeu','Ven','Sam','Dim'];
 const MODE_LABEL = {
   off:'Arrêt', heat:'Chauffage', cool:'Froid', fan_only:'Ventilation',
   dry:'Déshumidification', heat_cool:'Auto', auto:'Auto', on:'Marche'
 };
+const MODE_SHORT = {
+  off:'OFF', heat:'CH', cool:'FR', fan_only:'VEN', dry:'DESH',
+  heat_cool:'AUTO', auto:'AUTO', on:'ON'
+};
+const QUARTERS = [0, 15, 30, 45];
 
-const S = { entities: [], entity: null, schedules: [], schedule: null, tile: null, draft: null };
+const S = { entities: [], plans: [], plan: null, tile: null, draft: null, editEntity: null };
 
 const $ = (id) => document.getElementById(id);
+const pad = (n) => String(n).padStart(2, '0');
+const clone = (o) => (o == null ? null : JSON.parse(JSON.stringify(o)));
 
 async function api(path, opts) {
   const r = await fetch(path, Object.assign({ headers: { 'Content-Type': 'application/json' } }, opts || {}));
@@ -20,58 +32,6 @@ async function api(path, opts) {
   return data;
 }
 
-function keyOf(dow, hour) { return dow + '-' + hour; }
-function dayHour(key) { const p = key.split('-'); return [parseInt(p[0],10), parseInt(p[1],10)]; }
-
-function tileLabel(action) {
-  if (!action) return '';
-  if (action.action === 'off') return 'OFF';
-  if (action.action === 'on') return 'ON';
-  if (action.action === 'climate') {
-    const m = action.hvac;
-    let t = { heat:'CH', cool:'FR', fan_only:'VEN', dry:'DESH', heat_cool:'AUTO', auto:'AUTO', off:'OFF' }[m] || (m||'').toUpperCase();
-    if (action.temp != null) t += '\n' + action.temp + '°';
-    return t;
-  }
-  return '?';
-}
-
-function tileClass(action) {
-  if (!action) return 'empty';
-  if (action.action === 'off') return 'off';
-  if (action.action === 'on') return 'on';
-  if (action.action === 'climate') return action.hvac || 'auto';
-  return 'auto';
-}
-
-/* ---------------- grid ---------------- */
-function renderGrid() {
-  const g = $('grid');
-  g.innerHTML = '';
-  g.appendChild(el('div', 'corner'));
-  for (let h = 0; h < 24; h++) g.appendChild(el('div', 'gh', String(h).padStart(2,'0') + 'h'));
-  const slots = (S.schedule && S.schedule.slots) || {};
-  for (let d = 0; d < 7; d++) {
-    g.appendChild(el('div', 'gd', DAYS_SHORT[d]));
-    for (let h = 0; h < 24; h++) {
-      const k = keyOf(d, h);
-      const a = slots[k];
-      const cls = 'tile ' + tileClass(a);
-      const t = el('div', cls, tileLabel(a));
-      t.title = DAYS[d] + ' ' + h + 'h — ' + (a ? labelOf(a) : 'aucun créneau');
-      t.onclick = () => openTile(d, h);
-      t.style.whiteSpace = 'pre-line';
-      g.appendChild(t);
-    }
-  }
-  $('hint').textContent = S.schedule
-    ? (S.schedule.enabled ? 'planning actif' : 'planning désactivé') +
-      (S.schedule.active ? ' · sélectionné' : ' · non sélectionné')
-    : 'aucun planning pour cette entité';
-  $('chk-enabled').checked = !!(S.schedule && S.schedule.enabled);
-  renderScheduleSelect();
-}
-
 function el(tag, cls, text) {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
@@ -79,68 +39,357 @@ function el(tag, cls, text) {
   return e;
 }
 
+/* ---------------- entités / couleurs ---------------- */
+function entityInfo(eid) {
+  return S.entities.find((x) => x.entity_id === eid) ||
+    { entity_id: eid, name: eid, domain: eid.split('.')[0], color: '#4da3ff' };
+}
+function entityName(eid) { return entityInfo(eid).name; }
+function colorOf(eid) { return entityInfo(eid).color || '#4da3ff'; }
+
+function luminance(color) {
+  let r, g, b;
+  const s = String(color || '').trim();
+  const m = s.match(/rgba?\(([^)]+)\)/);
+  if (m) {
+    const p = m[1].split(',').map((x) => parseFloat(x));
+    r = p[0]; g = p[1]; b = p[2];
+  } else if (/^#[0-9a-f]{6}$/i.test(s)) {
+    const n = parseInt(s.slice(1), 16);
+    r = (n >> 16) & 255; g = (n >> 8) & 255; b = n & 255;
+  } else {
+    return 0.2;
+  }
+  const f = (c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
+  return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+}
+function contrast(color) { return luminance(color) > 0.45 ? '#10151d' : '#ffffff'; }
+
+/* ---------------- libellés ---------------- */
+function shortLabel(a) {
+  if (!a) return '';
+  if (a.action === 'off') return 'OFF';
+  if (a.action === 'on') return 'ON';
+  if (a.action === 'climate') {
+    let t = MODE_SHORT[a.hvac] || (a.hvac || '').toUpperCase();
+    if (a.temp != null) t += a.temp + '°';
+    return t;
+  }
+  return '?';
+}
 function labelOf(a) {
   if (!a) return 'aucun créneau';
-  if (a.action === 'off') return 'Arrêt';
-  if (a.action === 'on') return 'Marche';
+  const pre = a.minute ? 'dès ' + pad(a.minute) + ' · ' : '';
+  if (a.action === 'off') return pre + 'Arrêt';
+  if (a.action === 'on') return pre + 'Marche';
   const bits = [MODE_LABEL[a.hvac] || a.hvac];
   if (a.temp != null) bits.push(a.temp + '°');
   if (a.fan) bits.push('ventil. ' + a.fan);
   if (a.preset) bits.push('preset ' + a.preset);
-  return bits.join(' · ');
+  return pre + bits.join(' · ');
 }
 
-/* ---------------- selects ---------------- */
-function renderEntitySelect() {
-  const sel = $('sel-entity');
-  sel.innerHTML = '';
-  S.entities.forEach((e) => {
-    const o = document.createElement('option');
-    o.value = e.entity_id;
-    o.textContent = e.name + '  (' + e.state + ')';
-    sel.appendChild(o);
+function keyOf(dow, hour) { return dow + '-' + hour; }
+function slotGroup(dow, hour) {
+  if (!S.plan) return {};
+  return (S.plan.slots || {})[keyOf(dow, hour)] || {};
+}
+
+/* ---------------- grille ---------------- */
+function renderGrid() {
+  const g = $('grid');
+  g.innerHTML = '';
+  g.appendChild(el('div', 'corner'));
+  for (let h = 0; h < 24; h++) g.appendChild(el('div', 'gh', pad(h) + 'h'));
+
+  const ents = S.plan ? S.plan.entities : [];
+  for (let d = 0; d < 7; d++) {
+    g.appendChild(el('div', 'gd', DAYS_SHORT[d]));
+    for (let h = 0; h < 24; h++) {
+      const group = slotGroup(d, h);
+      const present = ents.filter((e) => group[e]);
+      const t = el('div', 'tile' + (present.length ? '' : ' empty'));
+      present.forEach((eid) => {
+        const a = group[eid];
+        const b = el('div', 'band');
+        b.style.background = colorOf(eid);
+        b.style.color = contrast(colorOf(eid));
+        const clock = a.minute ? pad(a.minute) + "'" : '';
+        const txt = present.length === 1 ? shortLabel(a)
+          : (a.action === 'climate' ? (MODE_SHORT[a.hvac] || '') : (a.action === 'on' ? 'ON' : 'OFF'));
+        b.textContent = clock + txt;
+        b.title = entityName(eid) + ' — ' + labelOf(a);
+        t.appendChild(b);
+      });
+      t.title = DAYS[d] + ' ' + pad(h) + ':00 — ' + (present.length
+        ? present.map((e) => entityName(e) + ' : ' + labelOf(group[e])).join('\n')
+        : 'aucun créneau');
+      t.onclick = () => openTile(d, h);
+      g.appendChild(t);
+    }
+  }
+  updateHint();
+  $('chk-enabled').checked = !!(S.plan && S.plan.enabled);
+}
+
+function updateHint() {
+  if (!S.plan) { $('hint').textContent = 'aucun planning — clique sur « Nouveau »'; return; }
+  const n = Object.keys(S.plan.slots || {}).length;
+  $('hint').textContent = S.plan.name + ' · ' + S.plan.entities.length + ' entité(s) · ' +
+    n + ' créneau(x)' + (S.plan.enabled ? '' : ' · désactivé') + (S.plan.active ? ' · moteur' : '');
+}
+
+/* ---------------- barre des entités (couleurs) ---------------- */
+function renderEntitiesBar() {
+  const box = $('entities-bar');
+  box.innerHTML = '';
+  if (!S.plan) { box.classList.add('hidden'); return; }
+  box.classList.remove('hidden');
+
+  S.plan.entities.forEach((eid) => {
+    const info = entityInfo(eid);
+    const chip = el('label', 'echip');
+    const inp = document.createElement('input');
+    inp.type = 'color';
+    inp.value = colorOf(eid);
+    inp.title = 'couleur de ' + info.name;
+    const tag = el('span', 'ename', info.name);
+    tag.style.background = colorOf(eid);
+    tag.style.color = contrast(colorOf(eid));
+    inp.oninput = () => { tag.style.background = inp.value; tag.style.color = contrast(inp.value); };
+    inp.onchange = async () => {
+      try {
+        await api('api/colors', { method: 'POST', body: JSON.stringify({ entity_id: eid, color: inp.value }) });
+        const ent = S.entities.find((x) => x.entity_id === eid);
+        if (ent) ent.color = inp.value;
+        renderAll();
+      } catch (e) { alert('Couleur refusée : ' + e.message); }
+    };
+    chip.appendChild(inp);
+    chip.appendChild(tag);
+    if (S.plan.entities.length > 1) {
+      const x = el('button', 'x', '×');
+      x.title = 'Retirer cette entité du planning';
+      x.onclick = async (ev) => {
+        ev.preventDefault();
+        if (!confirm('Retirer « ' + info.name + ' » et tous ses créneaux de ce planning ?')) return;
+        const d = await api('api/schedules/' + S.plan.id + '/entities',
+          { method: 'POST', body: JSON.stringify({ entity_id: eid, op: 'remove' }) });
+        adoptPlan(d.schedule);
+      };
+      chip.appendChild(x);
+    }
+    box.appendChild(chip);
   });
-  if (S.entity) sel.value = S.entity.entity_id;
+
+  const avail = S.entities.filter((e) => !S.plan.entities.includes(e.entity_id));
+  if (avail.length) {
+    const sel = document.createElement('select');
+    sel.className = 'addent';
+    sel.appendChild(new Option('＋ ajouter une entité…', ''));
+    avail.forEach((e) => sel.appendChild(new Option(e.name + ' (' + e.state + ')', e.entity_id)));
+    sel.onchange = async () => {
+      if (!sel.value) return;
+      const d = await api('api/schedules/' + S.plan.id + '/entities',
+        { method: 'POST', body: JSON.stringify({ entity_id: sel.value, op: 'add' }) });
+      adoptPlan(d.schedule);
+    };
+    box.appendChild(sel);
+  }
 }
 
-function renderScheduleSelect() {
-  const sel = $('sel-schedule');
+/* ---------------- liste des plannings sauvegardés ---------------- */
+function renderPlanList() {
+  const box = $('plan-list');
+  box.innerHTML = '';
+  if (!S.plans.length) {
+    box.appendChild(el('div', 'plans-empty', 'Aucun planning sauvegardé. Clique sur « Nouveau » pour en créer un.'));
+    return;
+  }
+  S.plans.forEach((p) => {
+    const row = el('div', 'plan-row' + (S.plan && S.plan.id === p.id ? ' cur' : '') + (p.active ? ' active' : ''));
+    const dots = el('div', 'dots');
+    p.entities.forEach((eid) => {
+      const d = el('span', 'pdot');
+      d.style.background = colorOf(eid);
+      dots.appendChild(d);
+    });
+    const main = el('div', 'pmain');
+    main.appendChild(el('div', 'pname', p.name));
+    const n = Object.keys(p.slots || {}).length;
+    main.appendChild(el('div', 'pmeta',
+      p.entities.map(entityName).join(' · ') + ' — ' + n + ' créneau(x)' + (p.enabled ? '' : ' · désactivé')));
+    row.appendChild(dots);
+    row.appendChild(main);
+    if (p.active) row.appendChild(el('span', 'pbadge', '★ moteur'));
+    row.onclick = () => recallPlan(p.id);
+    box.appendChild(row);
+  });
+}
+
+function renderPlanSelect() {
+  const sel = $('sel-plan');
   sel.innerHTML = '';
-  const none = document.createElement('option');
-  none.value = '';
-  none.textContent = S.schedules.length ? '— choisir un planning —' : '— aucun planning —';
+  const none = new Option(S.plans.length ? '— choisir un planning —' : '— aucun planning —', '');
   sel.appendChild(none);
-  S.schedules.forEach((s) => {
-    const o = document.createElement('option');
-    o.value = s.id;
-    o.textContent = s.name + (s.active ? '  ✓' : '') + (s.enabled ? '' : '  (off)');
-    sel.appendChild(o);
+  S.plans.forEach((p) => {
+    sel.appendChild(new Option(p.name + (p.active ? '  ★' : '') + (p.enabled ? '' : '  (off)'), p.id));
   });
-  if (S.schedule) sel.value = S.schedule.id;
+  if (S.plan) sel.value = S.plan.id;
 }
 
-/* ---------------- tile editor ---------------- */
+function renderAll() {
+  renderPlanSelect();
+  renderGrid();
+  renderEntitiesBar();
+  renderPlanList();
+}
+
+/* ---------------- chargement ---------------- */
+async function loadEntities(force) {
+  const d = await api('api/entities' + (force ? '?force=1' : ''));
+  S.entities = d.entities || [];
+}
+
+async function loadPlans() {
+  const d = await api('api/schedules');
+  S.plans = d.schedules || [];
+}
+
+function adoptPlan(p) {
+  S.plan = p || null;
+  if (!p) { renderAll(); return; }
+  const i = S.plans.findIndex((x) => x.id === p.id);
+  if (i >= 0) S.plans[i] = p; else S.plans.push(p);
+  renderAll();
+}
+
+async function refreshAll(keepId) {
+  await loadPlans();
+  const keep = keepId && S.plans.find((x) => x.id === keepId);
+  const cur = !keep && S.plan && S.plans.find((x) => x.id === S.plan.id);
+  const p = keep || cur || S.plans.find((x) => x.active) || S.plans[0] || null;
+  adoptPlan(p);
+}
+
+async function reloadPlan() {
+  if (!S.plan) return;
+  const d = await api('api/schedules/' + S.plan.id);
+  adoptPlan(d.schedule);
+}
+
+async function recallPlan(id) {
+  const p = S.plans.find((x) => x.id === id);
+  if (!p) return;
+  if (!p.active) {
+    try {
+      const d = await api('api/schedules/' + id + '/activate', { method: 'POST', body: '{}' });
+      await loadPlans();
+      adoptPlan(d.schedule);
+      return;
+    } catch (e) { alert(e.message); }
+  }
+  adoptPlan(p);
+}
+
+async function onPlanSelect() {
+  const id = $('sel-plan').value;
+  if (!id) { S.plan = null; renderAll(); return; }
+  await recallPlan(id);
+}
+
+/* ---------------- actions planning ---------------- */
+async function newSchedule() {
+  if (!S.entities.length) { alert('Aucune entité pilotable trouvée.'); return; }
+  const name = prompt('Nom du nouveau planning :', 'Planning ' + (S.plans.length + 1));
+  if (!name) return;
+  const ents = S.plan && S.plan.entities.length ? S.plan.entities : [S.entities[0].entity_id];
+  const d = await api('api/schedules', { method: 'POST', body: JSON.stringify({ name: name, entity_ids: ents }) });
+  const a = await api('api/schedules/' + d.schedule.id + '/activate', { method: 'POST', body: '{}' });
+  await loadPlans();
+  adoptPlan(a.schedule);
+}
+
+async function saveSchedule() {
+  if (!S.plan) { alert('Aucun planning à renommer.'); return; }
+  const name = prompt('Nom du planning :', S.plan.name);
+  if (name === null) return;
+  const d = await api('api/schedules/' + S.plan.id, { method: 'PUT', body: JSON.stringify({ name: name }) });
+  adoptPlan(d.schedule);
+}
+
+async function duplicateSchedule() {
+  if (!S.plan) return;
+  const name = prompt('Nom de la copie :', S.plan.name + ' (copie)');
+  if (!name) return;
+  const d = await api('api/schedules/' + S.plan.id + '/duplicate', { method: 'POST', body: JSON.stringify({ name: name }) });
+  await loadPlans();
+  adoptPlan(d.schedule);
+}
+
+async function deleteSchedule() {
+  if (!S.plan) return;
+  if (!confirm('Supprimer le planning « ' + S.plan.name + ' » ?')) return;
+  const id = S.plan.id;
+  await api('api/schedules/' + id, { method: 'DELETE' });
+  S.plan = null;
+  await refreshAll(null);
+}
+
+async function toggleEnabled() {
+  if (!S.plan) { $('chk-enabled').checked = false; return; }
+  const d = await api('api/schedules/' + S.plan.id, {
+    method: 'PUT', body: JSON.stringify({ enabled: $('chk-enabled').checked })
+  });
+  adoptPlan(d.schedule);
+}
+
+/* ---------------- éditeur de créneau ---------------- */
 function openTile(d, h) {
-  if (!S.schedule) { alert('Crée d\'abord un planning pour cette entité.'); return; }
-  S.tile = { dow: d, hour: h };
-  const k = keyOf(d, h);
-  S.draft = JSON.parse(JSON.stringify(S.schedule.slots[k] || null));
-  $('tile-title').textContent = DAYS[d] + ' · ' + String(h).padStart(2,'0') + ':00 — ' + S.entity.name;
-  buildActionChips();
-  fillEditor();
+  if (!S.plan) { alert('Crée d\'abord un planning.'); return; }
+  const group = clone(slotGroup(d, h)) || {};
+  const present = S.plan.entities.filter((e) => group[e]);
+  S.tile = { dow: d, hour: h, group: group };
+  S.editEntity = present[0] || S.plan.entities[0];
+  S.draft = clone(group[S.editEntity] || null);
+  renderSlotEditor();
   $('view-grid').classList.add('hidden');
   $('view-tile').classList.remove('hidden');
+}
+
+function renderSlotEditor() {
+  const d = S.tile.dow, h = S.tile.hour;
+  $('tile-title').textContent = DAYS[d] + ' · ' + pad(h) + ':00 – ' + pad(h) + ':59';
+
+  const sel = $('sel-slot-entity');
+  sel.innerHTML = '';
+  S.plan.entities.forEach((eid) => {
+    sel.appendChild(new Option(entityName(eid) + (S.tile.group[eid] ? '  ●' : ''), eid));
+  });
+  const avail = S.entities.filter((e) => !S.plan.entities.includes(e.entity_id));
+  if (avail.length) {
+    const og = document.createElement('optgroup');
+    og.label = 'Ajouter au planning';
+    avail.forEach((e) => og.appendChild(new Option('＋ ' + e.name, 'add:' + e.entity_id)));
+    sel.appendChild(og);
+  }
+  sel.value = S.editEntity;
+
+  $('slot-color').style.background = colorOf(S.editEntity);
+  $('sel-minute').value = String((S.draft && S.draft.minute) || 0);
+  buildActionChips();
+  fillEditor();
   loadLive();
 }
 
 function buildActionChips() {
   const box = $('action-list');
   box.innerHTML = '';
-  const dom = (S.entity || {}).domain;
+  const info = entityInfo(S.editEntity);
   const choices = [];
-  if (dom === 'climate') {
+  if (info.domain === 'climate') {
     choices.push({ id: 'off', label: 'Arrêt', mk: () => ({ action: 'off' }) });
-    (S.entity.hvac_modes || ['heat','cool','fan_only']).forEach((m) => {
+    (info.hvac_modes || ['heat', 'cool', 'fan_only']).forEach((m) => {
       if (m === 'off') return;
       choices.push({ id: 'm_' + m, label: MODE_LABEL[m] || m,
         mk: () => ({ action: 'climate', hvac: m, temp: null, fan: null, preset: null }) });
@@ -154,7 +403,11 @@ function buildActionChips() {
   choices.forEach((c) => {
     const b = el('button', 'chip', c.label);
     b.dataset.cid = c.id;
-    b.onclick = () => { S.draft = c.mk(); fillEditor(); };
+    b.onclick = () => {
+      S.draft = c.mk();
+      if (S.draft) S.draft.minute = parseInt($('sel-minute').value, 10) || 0;
+      fillEditor();
+    };
     box.appendChild(b);
   });
 }
@@ -172,45 +425,41 @@ function fillEditor() {
   Array.from($('action-list').children).forEach((b) => {
     b.classList.toggle('sel', b.dataset.cid === cid);
   });
+  const info = entityInfo(S.editEntity);
   const isClimate = S.draft && S.draft.action === 'climate';
   const hv = isClimate ? S.draft.hvac : null;
-  const wantsTemp = isClimate && ['heat','cool','heat_cool','auto'].indexOf(hv) >= 0;
+  const wantsTemp = isClimate && ['heat', 'cool', 'heat_cool', 'auto'].indexOf(hv) >= 0;
   $('f-temp').style.display = wantsTemp ? '' : 'none';
-  $('f-fan').style.display = isClimate ? '' : 'none';
-  $('f-preset').style.display = (isClimate && (S.entity.preset_modes || []).length) ? '' : 'none';
+  $('f-fan').style.display = (isClimate && (info.fan_modes || []).length) ? '' : 'none';
+  $('f-preset').style.display = (isClimate && (info.preset_modes || []).length) ? '' : 'none';
 
   if (wantsTemp) {
-    const t = (S.draft.temp != null) ? S.draft.temp : (S.entity.temperature != null ? S.entity.temperature : 19);
-    $('in-temp').value = t;
-    $('in-temp').min = S.entity.min_temp != null ? S.entity.min_temp : 10;
-    $('in-temp').max = S.entity.max_temp != null ? S.entity.max_temp : 30;
-    $('in-temp').step = S.entity.target_temp_step || 0.5;
-    $('temp-max').textContent = 'min ' + $('in-temp').min + '° / max ' + $('in-temp').max + '°';
+    const t = (S.draft.temp != null) ? S.draft.temp : (info.temperature != null ? info.temperature : 19);
+    const inp = $('in-temp');
+    inp.value = t;
+    inp.min = info.min_temp != null ? info.min_temp : 10;
+    inp.max = info.max_temp != null ? info.max_temp : 30;
+    inp.step = info.target_temp_step || 0.5;
+    $('temp-max').textContent = 'min ' + inp.min + '° / max ' + inp.max + '°';
   }
   if (isClimate) {
-    fillSelect($('in-fan'), S.entity.fan_modes || [], S.draft.fan);
-    fillSelect($('in-preset'), S.entity.preset_modes || [], S.draft.preset);
+    fillSelect($('in-fan'), info.fan_modes || [], S.draft.fan);
+    fillSelect($('in-preset'), info.preset_modes || [], S.draft.preset);
   }
 }
 
 function fillSelect(sel, values, current) {
   sel.innerHTML = '';
-  const keep = document.createElement('option');
-  keep.value = '';
-  keep.textContent = '— inchangé —';
-  sel.appendChild(keep);
-  values.forEach((v) => {
-    const o = document.createElement('option');
-    o.value = v; o.textContent = v;
-    sel.appendChild(o);
-  });
+  sel.appendChild(new Option('— inchangé —', ''));
+  values.forEach((v) => sel.appendChild(new Option(v, v)));
   sel.value = current || '';
 }
 
 function collectDraft() {
   if (!S.draft) return null;
+  S.draft.minute = parseInt($('sel-minute').value, 10) || 0;
   if (S.draft.action === 'climate') {
-    if (['heat','cool','heat_cool','auto'].indexOf(S.draft.hvac) >= 0) {
+    if (['heat', 'cool', 'heat_cool', 'auto'].indexOf(S.draft.hvac) >= 0) {
       S.draft.temp = parseFloat($('in-temp').value);
     } else {
       S.draft.temp = null;
@@ -221,158 +470,87 @@ function collectDraft() {
   return S.draft;
 }
 
+function stashDraft() {
+  if (!S.tile || !S.editEntity) return;
+  const a = collectDraft();
+  if (a) S.tile.group[S.editEntity] = clone(a); else delete S.tile.group[S.editEntity];
+}
+
+async function onSlotEntityChange() {
+  const v = $('sel-slot-entity').value;
+  if (v.startsWith('add:')) {
+    const eid = v.slice(4);
+    stashDraft();
+    const d = await api('api/schedules/' + S.plan.id + '/entities',
+      { method: 'POST', body: JSON.stringify({ entity_id: eid, op: 'add' }) });
+    adoptPlan(d.schedule);
+    S.editEntity = eid;
+    S.draft = S.tile.group[eid] ? clone(S.tile.group[eid]) : null;
+    renderSlotEditor();
+    return;
+  }
+  stashDraft();
+  S.editEntity = v;
+  S.draft = S.tile.group[v] ? clone(S.tile.group[v]) : null;
+  renderSlotEditor();
+}
+
+async function postSlot(key, action) {
+  await api('api/schedules/' + S.plan.id + '/slot', {
+    method: 'POST',
+    body: JSON.stringify({ key: key, entity_id: S.editEntity, action: action })
+  });
+}
+
 async function saveTile() {
   const a = collectDraft();
-  const k = keyOf(S.tile.dow, S.tile.hour);
-  await api('api/schedules/' + S.schedule.id + '/slot', {
-    method: 'POST', body: JSON.stringify({ key: k, action: a })
-  });
-  await reloadSchedule();
+  await postSlot(keyOf(S.tile.dow, S.tile.hour), a);
+  await reloadPlan();
   backToGrid();
 }
 
 async function clearTile() {
-  const k = keyOf(S.tile.dow, S.tile.hour);
-  await api('api/schedules/' + S.schedule.id + '/slot', {
-    method: 'POST', body: JSON.stringify({ key: k, action: null })
-  });
-  await reloadSchedule();
+  await postSlot(keyOf(S.tile.dow, S.tile.hour), null);
+  await reloadPlan();
   backToGrid();
-}
-
-function backToGrid() {
-  $('view-tile').classList.add('hidden');
-  $('view-grid').classList.remove('hidden');
-  renderGrid();
 }
 
 async function fillDay() {
   const a = collectDraft();
   if (!a) { alert('Choisis d\'abord une action.'); return; }
-  if (!confirm('Appliquer ce réglage aux 24 heures de ' + DAYS[S.tile.dow] + ' ?')) return;
-  for (let h = 0; h < 24; h++) {
-    await api('api/schedules/' + S.schedule.id + '/slot', {
-      method: 'POST', body: JSON.stringify({ key: keyOf(S.tile.dow, h), action: a })
-    });
-  }
-  await reloadSchedule();
+  if (!confirm('Appliquer ce réglage aux 24 heures de ' + DAYS[S.tile.dow] + ' pour ' + entityName(S.editEntity) + ' ?')) return;
+  for (let h = 0; h < 24; h++) await postSlot(keyOf(S.tile.dow, h), a);
+  await reloadPlan();
   backToGrid();
 }
 
 async function fillAllDays() {
   const a = collectDraft();
   if (!a) { alert('Choisis d\'abord une action.'); return; }
-  if (!confirm('Appliquer ce réglage à ' + S.tile.hour + 'h tous les jours ?')) return;
-  for (let d = 0; d < 7; d++) {
-    await api('api/schedules/' + S.schedule.id + '/slot', {
-      method: 'POST', body: JSON.stringify({ key: keyOf(d, S.tile.hour), action: a })
-    });
-  }
-  await reloadSchedule();
+  if (!confirm('Appliquer ce réglage à ' + pad(S.tile.hour) + 'h tous les jours pour ' + entityName(S.editEntity) + ' ?')) return;
+  for (let d = 0; d < 7; d++) await postSlot(keyOf(d, S.tile.hour), a);
+  await reloadPlan();
   backToGrid();
 }
 
-/* ---------------- live state ---------------- */
+function backToGrid() {
+  $('view-tile').classList.add('hidden');
+  $('view-grid').classList.remove('hidden');
+  renderAll();
+}
+
 async function loadLive() {
   try {
-    const d = await api('api/entities');
-    const e = (d.entities || []).find((x) => x.entity_id === S.entity.entity_id);
-    if (e) $('tile-live').textContent = 'état actuel : ' + e.state +
-      (e.temperature != null ? ' · consigne ' + e.temperature + '°' : '');
+    const d = await api('api/entities?force=1');
+    const e = (d.entities || []).find((x) => x.entity_id === S.editEntity);
+    if (e) {
+      $('tile-live').textContent = 'état actuel : ' + e.state +
+        (e.temperature != null ? ' · consigne ' + e.temperature + '°' : '');
+    }
   } catch (err) { /* silencieux */ }
 }
 
-/* ---------------- schedules ---------------- */
-async function loadEntities() {
-  const d = await api('api/entities');
-  S.entities = d.entities || [];
-  if (!S.entity && S.entities.length) S.entity = S.entities[0];
-  renderEntitySelect();
-}
-
-async function loadSchedules(keepId) {
-  if (!S.entity) return;
-  const d = await api('api/schedules?entity_id=' + encodeURIComponent(S.entity.entity_id));
-  S.schedules = d.schedules || [];
-  if (keepId) S.schedule = S.schedules.find((s) => s.id === keepId) || S.schedules[0] || null;
-  else S.schedule = S.schedules.find((s) => s.active) || S.schedules[0] || null;
-  renderScheduleSelect();
-  renderGrid();
-}
-
-async function reloadSchedule() {
-  if (!S.schedule) return;
-  const d = await api('api/schedules/' + S.schedule.id);
-  S.schedule = d.schedule;
-  const i = S.schedules.findIndex((s) => s.id === S.schedule.id);
-  if (i >= 0) S.schedules[i] = S.schedule;
-}
-
-async function onEntityChange() {
-  const id = $('sel-entity').value;
-  S.entity = S.entities.find((e) => e.entity_id === id) || null;
-  await loadSchedules(null);
-}
-
-async function onScheduleChange() {
-  const id = $('sel-schedule').value;
-  if (!id) { S.schedule = null; renderGrid(); return; }
-  S.schedule = S.schedules.find((s) => s.id === id) || null;
-  if (S.schedule && !S.schedule.active) {
-    await api('api/schedules/' + S.schedule.id + '/activate', { method: 'POST', body: '{}' });
-    await loadSchedules(S.schedule.id);
-  } else {
-    renderGrid();
-  }
-}
-
-async function newSchedule() {
-  if (!S.entity) return;
-  const name = prompt('Nom du nouveau planning :', 'Planning ' + (S.schedules.length + 1));
-  if (!name) return;
-  const d = await api('api/schedules', { method: 'POST', body: JSON.stringify({ entity_id: S.entity.entity_id, name: name }) });
-  await loadSchedules(d.schedule.id);
-}
-
-async function saveSchedule() {
-  if (!S.schedule) { alert('Aucun planning à sauvegarder.'); return; }
-  const name = prompt('Nom du planning :', S.schedule.name);
-  if (name === null) return;
-  const d = await api('api/schedules/' + S.schedule.id, {
-    method: 'PUT',
-    body: JSON.stringify({ name: name, slots: S.schedule.slots, enabled: $('chk-enabled').checked })
-  });
-  S.schedule = d.schedule;
-  await loadSchedules(S.schedule.id);
-  $('hint').textContent = 'sauvegardé';
-}
-
-async function duplicateSchedule() {
-  if (!S.schedule) return;
-  const name = prompt('Nom de la copie :', S.schedule.name + ' (copie)');
-  if (!name) return;
-  const d = await api('api/schedules/' + S.schedule.id + '/duplicate', { method: 'POST', body: JSON.stringify({ name: name }) });
-  await loadSchedules(d.schedule.id);
-}
-
-async function deleteSchedule() {
-  if (!S.schedule) return;
-  if (!confirm('Supprimer le planning « ' + S.schedule.name + ' » ?')) return;
-  await api('api/schedules/' + S.schedule.id, { method: 'DELETE' });
-  S.schedule = null;
-  await loadSchedules(null);
-}
-
-async function toggleEnabled() {
-  if (!S.schedule) { $('chk-enabled').checked = false; return; }
-  const d = await api('api/schedules/' + S.schedule.id, {
-    method: 'PUT', body: JSON.stringify({ enabled: $('chk-enabled').checked })
-  });
-  S.schedule = d.schedule;
-  await loadSchedules(S.schedule.id);
-}
-
-/* ---------------- engine ---------------- */
+/* ---------------- moteur ---------------- */
 async function loadStatus() {
   const c = await api('api/config');
   const eng = c.engine || {};
@@ -389,7 +567,7 @@ async function loadStatus() {
 async function toggleEngine() {
   const c = await api('api/config');
   const on = !(c.engine || {}).engine_enabled;
-  if (on && !confirm('Démarrer le moteur ? Il appliquera les créneaux du planning sélectionné (en ' +
+  if (on && !confirm('Démarrer le moteur ? Il appliquera les créneaux des plannings actifs (en ' +
       ((c.engine || {}).dry_run ? 'simulation' : 'RÉEL') + ').')) return;
   await api('api/settings', { method: 'POST', body: JSON.stringify({ engine_enabled: on }) });
   await loadStatus();
@@ -398,12 +576,12 @@ async function toggleEngine() {
 async function toggleSim() {
   const c = await api('api/config');
   const dry = !(c.engine || {}).dry_run;
-  if (!dry && !confirm('Passer en mode RÉEL : les créneaux piloteront vraiment les climatisations. Continuer ?')) return;
+  if (!dry && !confirm('Passer en mode RÉEL : les créneaux piloteront vraiment les appareils. Continuer ?')) return;
   await api('api/settings', { method: 'POST', body: JSON.stringify({ dry_run: dry }) });
   await loadStatus();
 }
 
-/* ---------------- log ---------------- */
+/* ---------------- journal ---------------- */
 function fmtTs(ts) {
   const d = new Date(ts * 1000);
   return d.toLocaleString('fr-FR', { weekday: 'short', day: '2-digit', month: '2-digit',
@@ -417,10 +595,65 @@ async function loadLog() {
   $('log').textContent = lines.length ? lines.join('\n') : '(journal vide)';
 }
 
+/* ---------------- thème Home Assistant ---------------- */
+const THEME_MAP = {
+  '--bg': '--primary-background-color',
+  '--panel': '--card-background-color',
+  '--panel2': '--secondary-background-color',
+  '--txt': '--primary-text-color',
+  '--muted': '--secondary-text-color',
+  '--acc': '--primary-color',
+  '--line': '--divider-color'
+};
+
+function readParentTheme() {
+  try {
+    const doc = (window.parent && window.parent !== window) ? window.parent.document : null;
+    if (!doc) return null;
+    const cs = getComputedStyle(doc.documentElement);
+    const out = {};
+    Object.keys(THEME_MAP).forEach((ours) => {
+      const v = cs.getPropertyValue(THEME_MAP[ours]).trim();
+      if (v) out[ours] = v;
+    });
+    return Object.keys(out).length ? out : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function applyTheme() {
+  const root = document.documentElement;
+  const vars = readParentTheme();
+  if (vars) {
+    Object.keys(vars).forEach((k) => root.style.setProperty(k, vars[k]));
+    root.dataset.theme = 'ha';
+  } else {
+    Object.keys(THEME_MAP).forEach((k) => root.style.removeProperty(k));
+    root.dataset.theme = 'fallback';
+  }
+  const bg = getComputedStyle(root).getPropertyValue('--bg').trim() || '#11151c';
+  root.dataset.mode = luminance(bg) < 0.5 ? 'dark' : 'light';
+}
+
+function watchTheme() {
+  applyTheme();
+  try {
+    const doc = (window.parent && window.parent !== window) ? window.parent.document : null;
+    if (doc) {
+      new MutationObserver(() => applyTheme()).observe(doc.documentElement,
+        { attributes: true, attributeFilter: ['style', 'class', 'theme'] });
+    }
+  } catch (e) { /* iframe hors origine : thème par défaut */ }
+  try {
+    window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
+  } catch (e) { /* navigateur ancien */ }
+  setInterval(applyTheme, 5000);
+}
+
 /* ---------------- init ---------------- */
 function bind() {
-  $('sel-entity').onchange = onEntityChange;
-  $('sel-schedule').onchange = onScheduleChange;
+  $('sel-plan').onchange = onPlanSelect;
   $('btn-new').onclick = newSchedule;
   $('btn-save').onclick = saveSchedule;
   $('btn-duplicate').onclick = duplicateSchedule;
@@ -433,28 +666,39 @@ function bind() {
   $('btn-tile-clear').onclick = clearTile;
   $('btn-to-day').onclick = fillDay;
   $('btn-to-days').onclick = fillAllDays;
+  $('sel-slot-entity').onchange = onSlotEntityChange;
+  $('sel-minute').onchange = () => {
+    if (!S.draft) return;
+    S.draft.minute = parseInt($('sel-minute').value, 10) || 0;
+  };
   $('btn-log').onclick = async () => {
     $('logbox').classList.toggle('hidden');
     if (!$('logbox').classList.contains('hidden')) await loadLog();
   };
+  $('btn-log-close').onclick = () => $('logbox').classList.add('hidden');
   $('btn-log-refresh').onclick = loadLog;
   Array.from(document.querySelectorAll('[data-temp]')).forEach((b) => {
     b.onclick = () => {
-      const v = parseFloat($('in-temp').value || '19') + parseFloat(b.dataset.temp);
-      const min = parseFloat($('in-temp').min || '10'), max = parseFloat($('in-temp').max || '30');
-      $('in-temp').value = Math.min(max, Math.max(min, Math.round(v * 2) / 2));
+      const inp = $('in-temp');
+      const v = parseFloat(inp.value || '19') + parseFloat(b.dataset.temp);
+      const min = parseFloat(inp.min || '10'), max = parseFloat(inp.max || '30');
+      inp.value = Math.min(max, Math.max(min, Math.round(v * 2) / 2));
     };
   });
 }
 
 async function init() {
   bind();
+  watchTheme();
   try {
     await loadStatus();
-    await loadEntities();
-    await loadSchedules(null);
+    await loadEntities(true);
+    await loadPlans();
+    const p = S.plans.find((x) => x.active) || S.plans[0] || null;
+    adoptPlan(p);
   } catch (e) {
     $('hint').textContent = 'erreur : ' + e.message;
+    renderAll();
   }
 }
 

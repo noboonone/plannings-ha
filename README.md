@@ -5,14 +5,22 @@ Même approche que Flow Studio : add-on à ingress, aucun port publié, panneau 
 
 ## Ce que ça fait
 
-- Menu déroulant **Entité** : climatisations, prises/interrupteurs, lumières, ventilateurs,
-  chauffe-eau, humidificateurs, `input_boolean` (5 dernier domaines : marche/arrêt simple).
-- **Planning de la semaine** en tuiles heure par heure (7 jours × 24 h).
-- Clic sur une tuile → **page du créneau** : on/off, chauffage, froid, ventilation,
-  déshumidification, auto, + consigne de température, vitesse de ventilation, preset.
+- **Un planning peut contenir plusieurs entités** (clim, prises/interrupteurs, lumières,
+  ventilateurs, chauffe-eau, humidificateurs, `input_boolean`) : ajout / retrait depuis la
+  page, et chaque entité garde ses propres créneaux.
+- **Planning de la semaine** en tuiles heure par heure (7 jours × 24 h). Une tuile qui porte
+  plusieurs entités affiche une bande par entité, chacune à sa couleur.
+- **Créneaux au quart d'heure** : chaque créneau démarre à 00, 15, 30 ou 45 ; le moteur
+  applique l'action à partir de ce moment-là (rien n'est envoyé avant).
+- Clic sur une tuile → **page du créneau** : choix de l'entité, heure de début, on/off,
+  chauffage, froid, ventilation, déshumidification, auto, + consigne de température,
+  vitesse de ventilation, preset.
+- **Une couleur par entité** (palette auto sans doublon + sélecteur de couleur persisté en base).
+- **Liste des plannings sauvegardés** sous la grille : clic = rappel du planning pour
+  ajouter ou supprimer des actions, avec pastilles de couleur des entités.
 - Raccourcis : appliquer le réglage à toute la journée, ou à tous les jours pour cette heure.
-- **Plusieurs plannings par entité** (menu déroulant) avec Sauvegarder / Dupliquer / Supprimer,
-  un seul planning « sélectionné » par entité = celui que le moteur applique.
+- **Thème Home Assistant suivi** : les couleurs de l'interface sont lues dans le thème HA
+  actif (clair ou sombre), y compris après un changement de thème à chaud.
 - **Moteur** avec deux verrous de sécurité :
   - `engine_enabled` **désactivé par défaut** (bouton « Démarrer le moteur ») ;
   - `dry_run` **activé par défaut** : tout est journalisé `[SIMULATION]` sans appeler HA.
@@ -42,7 +50,7 @@ Même approche que Flow Studio : add-on à ingress, aucun port publié, panneau 
 Aucune dépendance : Python 3 stdlib seulement (image `python:3.12-alpine`).
 
 ```
-python3 tests/sim.py          # 34 tests : API, moteur, ingress, séparation sim/réel
+python3 tests/sim.py          # 49 tests : API, quart d'heure, multi-entités, couleurs, moteur, ingress
 ```
 
 `tests/mock_ha.py` simule une instance HA (2 clims, prises, lumière, ventilateur) ;

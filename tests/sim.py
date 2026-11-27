@@ -1,5 +1,5 @@
 """Simulation de bout en bout : add-on + faux HA, sans toucher a la vraie instance."""
-import json, os, shutil, subprocess, sys, time, urllib.request, urllib.error, datetime, socket
+import json, os, shutil, sqlite3, subprocess, sys, time, urllib.request, urllib.error, datetime, socket
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ADDDIR = os.path.join(ROOT, "plannings-ha")
@@ -9,6 +9,8 @@ MOCK_PORT = 19101
 APP_PORT = 18199
 BASE = "http://127.0.0.1:%d/" % APP_PORT
 MOCK = "http://127.0.0.1:%d/" % MOCK_PORT
+CLIM = "climate.cuisine_room_temperature"
+SWITCH = "switch.prise_chauffage_salle_de_bain"
 
 results = []
 
@@ -49,6 +51,14 @@ def wait_port(port, secs=15):
     return False
 
 
+def mock_calls():
+    return json.loads(urllib.request.urlopen(MOCK + "_calls").read())
+
+
+def mock_reset():
+    subprocess.run(["curl", "-s", "-X", "POST", MOCK + "_reset", "-d", "{}"], capture_output=True)
+
+
 def main():
     shutil.rmtree(DATA, ignore_errors=True)
     os.makedirs(DATA, exist_ok=True)
@@ -66,118 +76,180 @@ def main():
             print("SORTIE APP:\n" + app.stdout.read())
             return
 
-        # 1. config / entites
+        # 1. config / entites / couleurs
         code, cfg = req("api/config")
         check("GET api/config", code == 200 and cfg["ha"]["ok"], cfg.get("ha"))
         check("filtre des domaines", cfg["entities_count"] == 5, cfg["entities_count"])
+        check("version 1.1.0", cfg["version"] == "1.1.0", cfg["version"])
         code, ents = req("api/entities")
-        clim = [e for e in ents["entities"] if e["entity_id"] == "climate.cuisine_room_temperature"][0]
+        clim = [e for e in ents["entities"] if e["entity_id"] == CLIM][0]
         check("modes clim lus", "heat_cool" in clim["hvac_modes"] and clim["fan_modes"],
               "%s / %s" % (clim["hvac_modes"], clim["fan_modes"]))
         check("sensor exclu", all(not e["entity_id"].startswith("sensor.") for e in ents["entities"]))
+        check("couleur auto par entite", bool(clim.get("color", "").startswith("#")), clim.get("color"))
+        code, pal = req("api/colors")
+        check("palette servie", code == 200 and len(pal["palette"]) >= 8)
 
-        # 2. plannings multiples par entite
-        code, r1 = req("api/schedules", "POST", {"entity_id": clim["entity_id"], "name": "Semaine"})
+        # 2. planning multi-entites
+        code, r1 = req("api/schedules", "POST", {"name": "Semaine", "entity_ids": [CLIM, SWITCH]})
         s1 = r1["schedule"]
-        check("creation planning 1", code == 200 and s1["name"] == "Semaine")
-        check("1er planning selectionne d'office", s1["active"] is True)
-        code, r2 = req("api/schedules", "POST", {"entity_id": clim["entity_id"], "name": "Week-end"})
+        check("creation planning multi-entites", code == 200 and s1["entities"] == [CLIM, SWITCH], s1.get("entities"))
+        check("entite principale = 1ere", s1["entity_id"] == CLIM)
+        code, r2 = req("api/schedules", "POST", {"entity_id": CLIM, "name": "Week-end"})
         s2 = r2["schedule"]
-        check("creation planning 2", code == 200 and s2["active"] is False)
-        code, lst = req("api/schedules?entity_id=" + clim["entity_id"])
-        check("2 plannings pour l'entite", len(lst["schedules"]) == 2, [s["name"] for s in lst["schedules"]])
+        code, lst = req("api/schedules?entity_id=" + CLIM)
+        check("filtre par entite", len(lst["schedules"]) == 2, [s["name"] for s in lst["schedules"]])
+        code, lst = req("api/schedules?entity_id=light.salon")
+        check("filtre entite absente", len(lst["schedules"]) == 0, lst)
 
-        # 3. tuiles / creneaux
-        code, _ = req("api/schedules/%s/slot" % s2["id"], "POST",
-                      {"key": "5-8", "action": {"action": "climate", "hvac": "heat", "temp": 21, "fan": "auto", "preset": None}})
-        code, got = req("api/schedules/%s" % s2["id"])
-        check("creneau ecrit", got["schedule"]["slots"].get("5-8", {}).get("temp") == 21, got["schedule"]["slots"])
-        code, _ = req("api/schedules/%s/slot" % s2["id"], "POST", {"key": "5-8", "action": None})
-        code, got = req("api/schedules/%s" % s2["id"])
-        check("creneau efface", "5-8" not in got["schedule"]["slots"])
+        # ajout / retrait d'entite
+        code, ad = req("api/schedules/%s/entities" % s2["id"], "POST", {"entity_id": SWITCH, "op": "add"})
+        check("ajout entite au planning", SWITCH in ad["schedule"]["entities"], ad["schedule"]["entities"])
+        code, rm = req("api/schedules/%s/entities" % s2["id"], "POST", {"entity_id": SWITCH, "op": "remove"})
+        check("retrait entite", SWITCH not in rm["schedule"]["entities"], rm["schedule"]["entities"])
+        code, e = req("api/schedules/%s/entities" % s2["id"], "POST", {"entity_id": CLIM, "op": "remove"})
+        check("retrait derniere entite refuse", code == 400, e)
 
-        # 4. selection / sauvegarde / suppression
+        # 3. creneaux par entite + quart d'heure
+        code, _ = req("api/schedules/%s/slot" % s1["id"], "POST",
+                      {"key": "5-8", "entity_id": CLIM,
+                       "action": {"action": "climate", "hvac": "heat", "temp": 21, "minute": 30}})
+        code, got = req("api/schedules/%s" % s1["id"])
+        grp = got["schedule"]["slots"].get("5-8", {})
+        check("creneau clim ecrit", grp.get(CLIM, {}).get("temp") == 21, grp)
+        check("quart d'heure conserve", grp.get(CLIM, {}).get("minute") == 30, grp)
+        req("api/schedules/%s/slot" % s1["id"], "POST",
+            {"key": "5-8", "entity_id": SWITCH, "action": {"action": "on", "minute": 15}})
+        code, got = req("api/schedules/%s" % s1["id"])
+        grp = got["schedule"]["slots"].get("5-8", {})
+        check("2 entites sur la meme case", set(grp) == {CLIM, SWITCH}, grp)
+        req("api/schedules/%s/slot" % s1["id"], "POST", {"key": "5-8", "entity_id": SWITCH, "action": None})
+        code, got = req("api/schedules/%s" % s1["id"])
+        grp = got["schedule"]["slots"].get("5-8", {})
+        check("effacement cible une seule entite", set(grp) == {CLIM}, grp)
+        code, bad = req("api/schedules/%s/slot" % s1["id"], "POST",
+                        {"key": "5-9", "entity_id": CLIM, "action": {"action": "off", "minute": 7}})
+        check("minute hors quart refuse", code == 400, bad)
+
+        # 4. couleurs
+        code, c = req("api/colors", "POST", {"entity_id": CLIM, "color": "#123456"})
+        check("couleur enregistree", code == 200 and c["color"] == "#123456", c)
+        code, ents = req("api/entities")
+        check("couleur reprise dans /api/entities",
+              [e for e in ents["entities"] if e["entity_id"] == CLIM][0]["color"] == "#123456")
+        code, bad = req("api/colors", "POST", {"entity_id": CLIM, "color": "rouge"})
+        check("couleur invalide refusee", code == 400, bad)
+        code, ents = req("api/entities")
+        autos = [e["color"] for e in ents["entities"] if e["entity_id"] in ("light.salon", "fan.ventilateur")]
+        check("couleurs auto distinctes", len(set(autos)) == 2, autos)
+
+        # 5. activation : un seul actif parmi les plannings qui partagent une entite
+        req("api/schedules/%s/activate" % s1["id"], "POST", {})
         code, act = req("api/schedules/%s/activate" % s2["id"], "POST", {})
-        check("selection planning", act["schedule"]["active"] is True)
-        code, lst = req("api/schedules?entity_id=" + clim["entity_id"])
+        check("planning suivant actif", act["schedule"]["active"] is True)
+        code, lst = req("api/schedules")
         actives = [s["id"] for s in lst["schedules"] if s["active"]]
-        check("un seul planning actif", actives == [s2["id"]], actives)
-        code, upd = req("api/schedules/%s" % s2["id"], "PUT", {"name": "Week-end renomme", "enabled": False})
-        check("sauvegarde nom + etat", upd["schedule"]["name"] == "Week-end renomme" and upd["schedule"]["enabled"] is False)
-        code, dup = req("api/schedules/%s/duplicate" % s2["id"], "POST", {"name": "Copie"})
-        check("duplication", code == 200 and dup["schedule"]["name"] == "Copie")
-        req("api/schedules/%s" % s2["id"], "PUT", {"enabled": True})
+        check("un seul actif sur l'entite partagee", actives == [s2["id"]], actives)
+        req("api/schedules/%s/activate" % s1["id"], "POST", {})
 
-        # 5. moteur : simulation d'abord
+        # 6. migration du format 1.0 (creneau plat = entite du planning)
+        con = sqlite3.connect(os.path.join(DATA, "planning.db"))
+        con.execute("INSERT INTO schedules(id,entity_id,name,enabled,active,slots,entities,created,updated)"
+                    " VALUES(?,?,?,1,0,?,?,?,?)",
+                    ("legacy000001", SWITCH, "Ancien format",
+                     json.dumps({"2-7": {"action": "on"}}), "[]", time.time(), time.time()))
+        con.commit()
+        con.close()
+        code, lg = req("api/schedules/legacy000001")
+        grp = (lg.get("schedule") or {}).get("slots", {}).get("2-7", {})
+        check("migration format 1.0", grp.get(SWITCH, {}).get("action") == "on", grp)
+        check("entite heritee du format 1.0", (lg.get("schedule") or {}).get("entities") == [SWITCH])
+
+        # 7. moteur : simulation puis reel
         req("api/settings", "POST", {"engine_enabled": True, "dry_run": True})
         now = datetime.datetime.now()
         key = "%d-%d" % (now.weekday(), now.hour)
-        req("api/schedules/%s/slot" % s2["id"], "POST",
-            {"key": key, "action": {"action": "climate", "hvac": "cool", "temp": 24, "fan": "2", "preset": None}})
-        subprocess.run(["curl", "-s", "-X", "POST", MOCK + "_reset", "-d", "{}"], capture_output=True)
-        code, ap = req("api/apply-now", "POST", {"entity_id": clim["entity_id"]})
-        calls = json.loads(urllib.request.urlopen(MOCK + "_calls").read())
+        req("api/schedules/%s/slot" % s1["id"], "POST",
+            {"key": key, "entity_id": CLIM,
+             "action": {"action": "climate", "hvac": "cool", "temp": 24, "fan": "2", "minute": 0}})
+        mock_reset()
+        code, ap = req("api/apply-now", "POST", {"entity_id": CLIM})
         check("apply-now en simulation", code == 200 and ap["dry_run"] is True, ap)
-        check("simulation: zero appel HA", calls == [], calls)
+        check("simulation: zero appel HA", mock_calls() == [], mock_calls())
 
-        # 6. moteur : reel, verifie par le faux HA
         req("api/settings", "POST", {"dry_run": False})
-        code, ap = req("api/apply-now", "POST", {"entity_id": clim["entity_id"]})
-        calls = json.loads(urllib.request.urlopen(MOCK + "_calls").read())
+        code, ap = req("api/apply-now", "POST", {"entity_id": CLIM})
+        calls = mock_calls()
         svcs = [c["service"] for c in calls]
         check("reel: hvac_mode envoye", "climate.set_hvac_mode" in svcs, svcs)
-        check("reel: consigne envoyee", any(c["service"] == "climate.set_temperature" and c["data"].get("temperature") == 24 for c in calls), calls)
-        check("reel: ventilation envoyee", any(c["service"] == "climate.set_fan_mode" and c["data"].get("fan_mode") == "2" for c in calls), calls)
+        check("reel: consigne envoyee",
+              any(c["service"] == "climate.set_temperature" and c["data"].get("temperature") == 24 for c in calls), calls)
+        check("reel: ventilation envoyee",
+              any(c["service"] == "climate.set_fan_mode" and c["data"].get("fan_mode") == "2" for c in calls), calls)
 
-        # 7. tick horaire (horloge forcee) sur un autre creneau
-        subprocess.run(["curl", "-s", "-X", "POST", MOCK + "_reset", "-d", "{}"], capture_output=True)
-        req("api/schedules/%s/slot" % s2["id"], "POST",
-            {"key": "2-7", "action": {"action": "climate", "hvac": "fan_only", "temp": None, "fan": "quiet", "preset": None}})
+        # 8. quart d'heure : rien avant, action au quart
+        mock_reset()
+        req("api/schedules/%s/slot" % s1["id"], "POST",
+            {"key": "2-7", "entity_id": CLIM,
+             "action": {"action": "climate", "hvac": "fan_only", "temp": None, "fan": "quiet", "minute": 30}})
         tick_script = (
             "import datetime, sys; sys.path.insert(0, %r);"
             "import engine;"
-            "engine.tick(force_now=datetime.datetime(2026, 1, 7, 7, 5));"
-            "engine.tick(force_now=datetime.datetime(2026, 1, 7, 7, 6));"
-            "print('tick ok')" % APP)
+            "engine.tick(force_now=datetime.datetime(2026, 1, 7, 7, 20));"
+            "print('avant')" % APP)
         p = subprocess.run([sys.executable, "-c", tick_script], env=env, capture_output=True, text=True)
-        calls = json.loads(urllib.request.urlopen(MOCK + "_calls").read())
+        check("avant le quart: aucun appel", mock_calls() == [], (p.stderr[-300:], mock_calls()))
+        tick_script = (
+            "import datetime, sys; sys.path.insert(0, %r);"
+            "import engine;"
+            "engine.tick(force_now=datetime.datetime(2026, 1, 7, 7, 30));"
+            "engine.tick(force_now=datetime.datetime(2026, 1, 7, 7, 35));"
+            "print('apres')" % APP)
+        p = subprocess.run([sys.executable, "-c", tick_script], env=env, capture_output=True, text=True)
+        calls = mock_calls()
         svcs = [c["service"] for c in calls]
-        check("tick horaire declenche", "climate.set_hvac_mode" in svcs, (p.stdout, p.stderr[-300:], svcs))
-        check("tick: mode ventilation", any(c["data"].get("hvac_mode") == "fan_only" for c in calls), calls)
-        check("tick: pas de consigne en ventilation", not any(s == "climate.set_temperature" for s in svcs), svcs)
-        p2 = None
-        check("tick idempotent dans le meme process (2 appels, pas 4)", len(calls) == 2, calls)
+        check("au quart: mode envoye", any(c["data"].get("hvac_mode") == "fan_only" for c in calls), calls)
+        check("pas de consigne en ventilation", "climate.set_temperature" not in svcs, svcs)
+        check("idempotent dans le process (2 appels, pas 4)", len(calls) == 2, calls)
 
-        # 8. plannings d'autres domaines (switch)
-        code, rs = req("api/schedules", "POST", {"entity_id": "switch.prise_chauffage_salle_de_bain", "name": "SdB matin"})
-        sid = rs["schedule"]["id"]
-        req("api/schedules/%s/slot" % sid, "POST", {"key": "0-6", "action": {"action": "on"}})
-        code, lst = req("api/schedules?entity_id=switch.prise_chauffage_salle_de_bain")
-        check("planning switch", code == 200 and len(lst["schedules"]) == 1)
+        # 9. planning d'une autre entite (switch) et multi-entites au moteur
+        mock_reset()
+        req("api/schedules/%s/slot" % s1["id"], "POST",
+            {"key": "1-9", "entity_id": SWITCH, "action": {"action": "on", "minute": 0}})
+        tick_script = (
+            "import datetime, sys; sys.path.insert(0, %r);"
+            "import engine;"
+            "engine.tick(force_now=datetime.datetime(2026, 1, 6, 9, 1));"
+            "print('ok')" % APP)
+        subprocess.run([sys.executable, "-c", tick_script], env=env, capture_output=True, text=True)
+        svcs = [c["service"] for c in mock_calls()]
+        check("moteur: switch.allume depuis un planning multi-entites", "switch.turn_on" in svcs, svcs)
 
-        # 9. ingress
+        # 10. ingress
         code, d = req("api/hassio_ingress/TOK/api/config", headers={"X-Ingress-Path": "/api/hassio_ingress/TOK"})
-        check("ingress: api derriere prefixe", code == 200 and d["version"] == "1.0.0", code)
+        check("ingress: api derriere prefixe", code == 200 and d["version"] == "1.1.0", code)
         r = urllib.request.Request(BASE + "api/hassio_ingress/TOK/style.css",
                                    headers={"X-Ingress-Path": "/api/hassio_ingress/TOK"})
         with urllib.request.urlopen(r) as resp:
             body = resp.read()
-            check("ingress: css derriere prefixe", resp.status == 200 and b"--heat" in body, resp.status)
+            check("ingress: css derriere prefixe", resp.status == 200 and b"--acc" in body, resp.status)
         r = urllib.request.Request(BASE + "api/hassio_ingress/TOK/", headers={"X-Ingress-Path": "/api/hassio_ingress/TOK"})
         with urllib.request.urlopen(r) as resp:
             html = resp.read().decode()
             check("ingress: page servie + assets relatifs",
                   resp.status == 200 and 'href="style.css"' in html and 'src="app.js"' in html)
+            check("ingress: selecteur de quart d'heure present", 'id="sel-minute"' in html)
+            check("ingress: liste des plannings presente", 'id="plan-list"' in html)
 
-        # 10. suppressions et erreurs
-        code, _ = req("api/schedules/%s" % dup["schedule"]["id"], "DELETE")
+        # 11. suppression et erreurs
+        code, _ = req("api/schedules/%s" % s2["id"], "DELETE")
         check("suppression", code == 200)
-        code, _ = req("api/schedules/%s" % dup["schedule"]["id"])
+        code, _ = req("api/schedules/%s" % s2["id"])
         check("supprime = 404", code == 404)
         code, e = req("api/schedules", "POST", {})
         check("creation sans entite refusee", code == 400, e)
 
-        # 11. journal
+        # 12. journal
         code, lg = req("api/log")
         msgs = " ".join(x["message"] for x in lg["log"])
         check("journal: simulation tracee", "[SIMULATION]" in msgs)

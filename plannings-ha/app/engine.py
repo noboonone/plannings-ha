@@ -8,30 +8,53 @@ _state = {"last_tick": 0, "last_error": "", "running": False}
 _lock = threading.Lock()
 
 DAYS = ["Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi", "Dimanche"]
+MODES = {"heat": "Chauffage", "cool": "Froid", "fan_only": "Ventilation",
+         "dry": "Déshumidification", "heat_cool": "Auto", "auto": "Auto", "off": "Arrêt"}
+QUARTERS = (0, 15, 30, 45)
 
 
 def slot_key(dow, hour):
     return "%d-%d" % (dow, hour)
 
 
+def start_minute(action):
+    try:
+        m = int(action.get("minute") or 0)
+    except Exception:
+        m = 0
+    return m if m in QUARTERS else (m // 15) * 15
+
+
+def action_at(slots, entity_id, dt):
+    """Action d'une entité à l'instant dt, en respectant le démarrage au quart d'heure."""
+    group = (slots or {}).get(slot_key(dt.weekday(), dt.hour)) or {}
+    act = group.get(entity_id)
+    if not act:
+        return None
+    if dt.minute < start_minute(act):
+        return None
+    return act
+
+
 def describe(action, entity=None):
     if not action:
         return "aucun créneau"
     a = action.get("action")
+    prefix = ""
+    if start_minute(action):
+        prefix = "dès %02d:%02d · " % (0, start_minute(action))
     if a == "off":
-        return "Arrêt"
+        return prefix + "Arrêt"
     if a == "on":
-        return "Marche"
+        return prefix + "Marche"
     if a == "climate":
-        bits = [{"heat": "Chauffage", "cool": "Froid", "fan_only": "Ventilation",
-                 "dry": "Déshumidification", "heat_cool": "Auto",
-                 "auto": "Auto", "off": "Arrêt"}.get(action.get("hvac"), action.get("hvac") or "?")]
+        bits = [MODES.get(action.get("hvac"), action.get("hvac") or "?")]
         if action.get("temp") is not None:
             bits.append("%s°" % action["temp"])
         if action.get("fan"):
             bits.append("ventil. %s" % action["fan"])
-        return " ".join(bits)
-    return json.dumps(action, ensure_ascii=False)
+        return prefix + " ".join(bits)
+    return prefix + json.dumps(action, ensure_ascii=False)
 
 
 def _calls(entity_id, action):
@@ -93,20 +116,22 @@ def tick(force_now=None):
     nowdt = force_now or datetime.datetime.now()
     dow = nowdt.weekday()
     hour = nowdt.hour
-    key = slot_key(dow, hour)
     for sch in store.list_schedules():
         if not (sch["enabled"] and sch["active"]):
             continue
-        action = sch["slots"].get(key)
-        sig = json.dumps(action, sort_keys=True) if action else None
-        prev = _applied.get(sch["id"])
-        if sig == prev and prev is not None:
-            continue
-        _applied[sch["id"]] = sig
-        if action is None:
-            continue
-        apply_slot(sch["entity_id"], sch, action,
-                   reason="%s %02dh" % (DAYS[dow], hour))
+        for eid in sch["entities"]:
+            action = action_at(sch["slots"], eid, nowdt)
+            sig = json.dumps(action, sort_keys=True) if action else None
+            ak = sch["id"] + "|" + eid
+            if ak in _applied and _applied[ak] == sig:
+                continue
+            _applied[ak] = sig
+            if action is None:
+                continue
+            m = start_minute(action)
+            apply_slot(eid, sch, action,
+                       reason="%s %02dh%s" % (DAYS[dow], hour,
+                                              ("%02d" % m) if m else ""))
     _state["last_tick"] = time.time()
 
 
