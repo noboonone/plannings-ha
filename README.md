@@ -31,10 +31,12 @@ Même approche que Flow Studio : add-on à ingress, aucun port publié, panneau 
 - **Moteur** avec deux verrous de sécurité :
   - `engine_enabled` **désactivé par défaut** (bouton « Démarrer le moteur ») ;
   - `dry_run` **activé par défaut** : tout est journalisé `[SIMULATION]` sans appeler HA.
-- **Miroir HA** : à chaque sauvegarde, le planning crée / renomme / supprime son helper
+- **Switch par planning** : à chaque sauvegarde, le planning crée / renomme / supprime son
   `input_boolean.planning_ha_<nom>` (renommage = suppression + recréation, l'`entity_id`
-  suit le nom). Supprimer le planning supprime le helper. Le helper est un miroir
-  (utilisable en automatisation/dashboard), il ne pilote pas encore le planning.
+  suit le nom). Supprimer le planning supprime le switch. Le moteur **ignore un planning
+  dont le switch est off** — c'est le point de coupure pour les automatisations
+  (ex. Tempo rouge : `input_boolean.turn_off` sur le planning concerné). Repasser le
+  switch à on reprend immédiatement le créneau en cours. HA injoignable = on laisse passer.
 
 ## Sécurité
 

@@ -5,7 +5,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import engine, ha, helpers, store
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 PORT = int(os.environ.get("PLANNING_PORT") or os.environ.get("INGRESS_PORT") or 8099)
 HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
@@ -140,7 +140,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"palette": store.PALETTE, "colors": store.colors()})
         if p == "/api/schedules":
             eid = (q.get("entity_id") or [None])[0]
-            return self._send(200, {"schedules": store.list_schedules(eid)})
+            gates = engine.gate_states()
+            items = store.list_schedules(eid)
+            for it in items:
+                hlp = store.get_helper(it["id"]) or {}
+                it["helper"] = hlp or None
+                it["helper_state"] = gates.get(it["id"]) if gates is not None else None
+            return self._send(200, {"schedules": items})
         if p.startswith("/api/schedules/"):
             sid = p.split("/")[-1]
             sch = store.get_schedule(sid)
@@ -181,10 +187,14 @@ class Handler(BaseHTTPRequestHandler):
             if not sch:
                 return self._send(404, {"error": "planning inconnu"})
             if act == "activate":
-                return self._send(200, {"ok": True, "schedule": store.set_active(sid, True)})
+                sch = store.set_active(sid, True)
+                sync_switch(sid, True)
+                return self._send(200, {"ok": True, "schedule": sch})
             if act == "active":
-                return self._send(200, {"ok": True,
-                                        "schedule": store.set_active(sid, bool(body.get("active", True)))})
+                on = bool(body.get("active", True))
+                sch = store.set_active(sid, on)
+                sync_switch(sid, on)
+                return self._send(200, {"ok": True, "schedule": sch})
             if act == "duplicate":
                 dup = store.duplicate(sid, (body.get("name") or sch["name"] + " (copie)").strip())
                 info = helpers.sync(dup)
@@ -240,6 +250,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": True, "calls": done,
                                     "dry_run": store.setting_bool("dry_run")})
         return self._send(404, {"error": "route inconnue"})
+
+
+def sync_switch(sid, on):
+    """Active/désactive dans le planning : le switch HA suit (sinon un planning
+    réactivé depuis l'UI resterait coupé par son switch)."""
+    row = store.get_helper(sid) or {}
+    if row.get("entity_id"):
+        helpers.apply_state(row["entity_id"], bool(on))
 
 
 def _bootstrap_helpers():

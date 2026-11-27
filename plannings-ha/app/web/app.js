@@ -207,6 +207,7 @@ function renderPlanList() {
     return;
   }
   S.plans.forEach((p) => {
+    const gated = !!p.active && p.helper_state === 'off';
     const row = el('div', 'plan-row' + (S.plan && S.plan.id === p.id ? ' cur' : '') + (p.active ? ' active' : ''));
     const sw = document.createElement('input');
     sw.type = 'checkbox';
@@ -230,11 +231,13 @@ function renderPlanList() {
     const n = Object.keys(p.slots || {}).length;
     main.appendChild(el('div', 'pmeta',
       (p.entities.length ? p.entities.map(entityName).join(' · ') : 'aucune entité') +
-      ' — ' + n + ' créneau(x)' + (p.active ? ' · actif' : ' · inactif')));
+      ' — ' + n + ' créneau(x)' + (p.active ? ' · actif' : ' · inactif') +
+      (gated ? ' · coupé par son switch HA' : '')));
     row.appendChild(sw);
     row.appendChild(dots);
     row.appendChild(main);
     if (p.active) row.appendChild(el('span', 'pbadge', '★ moteur'));
+    if (gated) row.appendChild(el('span', 'pbadge off', '⏸ switch off'));
     row.onclick = () => recallPlan(p.id);
     box.appendChild(row);
   });

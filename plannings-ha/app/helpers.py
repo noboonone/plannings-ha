@@ -1,8 +1,10 @@
-"""Miroirs HA des plannings : un helper `input_boolean.planning_ha_<nom>`.
+"""Switchs HA des plannings : un helper `input_boolean.planning_ha_<nom>`.
 
 Créé / renommé / supprimé automatiquement à chaque sauvegarde du planning.
-Le helper n'est qu'un miroir (support d'automatisations et de tableaux de bord) :
-il ne pilote pas le planning.
+Depuis 1.4.0 ce n'est plus un simple miroir : le moteur (`engine.tick`) ignore
+un planning dont le switch est off. C'est le point de coupure utilisé par les
+automatisations (ex. Tempo rouge) — `input_boolean.turn_off` sur le planning
+concerne coupe le planning, et lui seul.
 
 Les helpers HA sont des storage collections : ils ne se créent **que** par
 WebSocket (`input_boolean/create|update|delete`). L'API REST des config entries
@@ -35,23 +37,46 @@ def desired(sch):
     return display, "input_boolean." + PREFIX + slug(sch.get("name"))
 
 
-def _resolve_entity(name, fallback):
-    """entity_id réel après création (HA peut suffixer en cas de collision)."""
+def _live_states():
+    """Liste des états HA, ou None si HA ne répond pas."""
     try:
         h = ha.HA()
         h.timeout = 6
-        states = h.states()
-        if not isinstance(states, list):
-            return fallback
-        for st in states:
-            if not isinstance(st, dict):
-                continue
-            if str(st.get("entity_id", "")).startswith("input_boolean.") \
-                    and (st.get("attributes") or {}).get("friendly_name") == name:
-                return str(st["entity_id"])
+        st = h.states()
+        return st if isinstance(st, list) else None
     except Exception:
-        pass
+        return None
+
+
+def _state_of(states, entity_id):
+    for st in states or []:
+        if isinstance(st, dict) and st.get("entity_id") == entity_id:
+            return st.get("state")
+    return None
+
+
+def _resolve_entity(name, fallback, states=None):
+    """entity_id réel après création (HA peut suffixer en cas de collision)."""
+    for st in states or []:
+        if not isinstance(st, dict):
+            continue
+        if str(st.get("entity_id", "")).startswith("input_boolean.") \
+                and (st.get("attributes") or {}).get("friendly_name") == name:
+            return str(st["entity_id"])
     return fallback
+
+
+def apply_state(entity_id, on):
+    """Allume/éteint le switch du planning. Best effort, jamais bloquant."""
+    if not entity_id:
+        return None
+    try:
+        ha.HA().service("input_boolean", "turn_on" if on else "turn_off",
+                        {"entity_id": entity_id})
+        return "on" if on else "off"
+    except Exception as e:
+        store.log("", None, "switch %s: %s" % (entity_id, e), ok=False)
+        return None
 
 
 def _claimed(helper_id, sid):
@@ -60,17 +85,24 @@ def _claimed(helper_id, sid):
 
 
 def sync(sch):
-    """Aligne le helper HA sur l'état du planning. Ne lève jamais d'exception."""
+    """Aligne le switch HA sur le planning. Ne lève jamais d'exception."""
     if not sch:
         return None
     name, expected = desired(sch)
     cur = store.get_helper(sch["id"]) or {}
+    states = _live_states()
+    old_entity = cur.get("entity_id") or ""
+    old_state = _state_of(states, old_entity) if old_entity else None
     try:
         with WS(ha.ws_url(), ha._token(), timeout=6) as w:
             items = {h["id"]: h for h in (w.call("input_boolean/list") or [])}
             hid = cur.get("helper_id")
             if hid and hid in items and items[hid].get("name") == name:
-                return store.set_helper(sch["id"], hid, _resolve_entity(name, expected), name)
+                entity = _resolve_entity(name, expected, states)
+                state = _state_of(_live_states(), entity)
+                result = store.set_helper(sch["id"], hid, entity, name) or {}
+                result["state"] = state
+                return result
             if hid and hid in items:                     # renommage : l'ancien part
                 w.call("input_boolean/delete", input_boolean_id=hid)
                 items.pop(hid, None)
@@ -87,9 +119,14 @@ def sync(sch):
                     if not dup:
                         raise
                     hid = dup["id"]
-        entity = _resolve_entity(name, expected)
-        result = store.set_helper(sch["id"], hid, entity, name)
-        store.log(sch.get("entity_id") or "", sch["id"], "helper HA %s (%s)" % (entity, name))
+        entity = _resolve_entity(name, expected, _live_states())
+        result = store.set_helper(sch["id"], hid, entity, name) or {}
+        want = bool(sch.get("enabled") and sch.get("active"))
+        if entity != old_entity and old_state in ("on", "off"):
+            want = old_state == "on"        # renommage : le switch garde son état
+        result["state"] = apply_state(entity, want) or _state_of(_live_states(), entity)
+        store.log(sch.get("entity_id") or "", sch["id"],
+                  "switch HA %s %s (%s)" % (entity, "on" if want else "off", name))
         return result
     except Exception as e:
         msg = "helper HA: %s" % (e,)
@@ -116,7 +153,7 @@ def remove(sch):
 
 
 def sync_all():
-    """Rattrapage au démarrage + nettoyage des helpers de plannings disparus."""
+    """Rattrapage au démarrage + nettoyage des switchs de plannings disparus."""
     known = {s["id"] for s in store.list_schedules()}
     for row in store.helper_rows():
         if row["schedule_id"] not in known:
@@ -124,3 +161,20 @@ def sync_all():
                     "entity_id": row.get("entity_id") or ""})
     for sch in store.list_schedules():
         sync(sch)
+    init_states()
+
+
+def init_states():
+    """Migration 1.3.0 → 1.4.0, une seule fois.
+
+    Les helpers créés en 1.3.0 sont tous off (défaut HA) : sans ce rattrapage,
+    le moteur 1.4.0 suspendrait tous les plannings actifs au premier démarrage.
+    """
+    if str(store.get("gate_init", "")) == "1":
+        return
+    for sch in store.list_schedules():
+        row = store.get_helper(sch["id"]) or {}
+        if row.get("entity_id"):
+            apply_state(row["entity_id"], bool(sch.get("enabled") and sch.get("active")))
+    store.set_setting("gate_init", "1")
+    store.log("", None, "switchs de planning initialisés (migration 1.4.0)")

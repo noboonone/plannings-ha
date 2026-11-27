@@ -5,6 +5,9 @@ from ha import HA
 
 _applied = {}
 _state = {"last_tick": 0, "last_error": "", "running": False}
+_gate = {"at": 0.0, "states": None, "warned": False}
+_gated = set()
+GATE_TTL = 5.0
 _lock = threading.Lock()
 
 DAYS = ["Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi", "Dimanche"]
@@ -110,15 +113,70 @@ def apply_slot(entity_id, schedule, action, reason="planning"):
     return done
 
 
+def gate_states(force=False):
+    """État des switchs d'autorisation, par identifiant de planning.
+
+    {schedule_id: "on"|"off"|None} ; None en valeur = entité absente.
+    Retourne None si HA n'a pas répondu : dans ce cas le moteur laisse passer
+    (un chauffage ne doit pas s'arrêter parce que le miroir est injoignable).
+    """
+    nowt = time.time()
+    if not force and _gate["states"] is not None and nowt - _gate["at"] < GATE_TTL:
+        return _gate["states"]
+    rows = [r for r in store.helper_rows() if r.get("entity_id")]
+    if not rows:
+        _gate.update({"at": nowt, "states": {}})
+        return _gate["states"]
+    try:
+        h = HA()
+        h.timeout = 5
+        live = h.states()
+        if not isinstance(live, list):
+            raise RuntimeError("etats illisibles")
+    except Exception as e:
+        _gate.update({"at": nowt, "states": None})
+        if not _gate["warned"]:
+            _gate["warned"] = True
+            store.log("", None, "switchs de planning illisibles (%s) : moteur non bloqué" % e, True)
+        return None
+    _gate["warned"] = False
+    live_map = {s.get("entity_id"): s.get("state") for s in live if isinstance(s, dict)}
+    out = {r["schedule_id"]: live_map.get(r["entity_id"]) for r in rows}
+    _gate.update({"at": nowt, "states": out})
+    return out
+
+
+def _suspend(sch):
+    """Le switch du planning est off : on gèle le planning et on oublie
+    ce qui a été appliqué, pour qu'un retour à on reprenne le créneau courant."""
+    for eid in sch["entities"]:
+        _applied.pop(sch["id"] + "|" + eid, None)
+    if sch["id"] in _gated:
+        return
+    _gated.add(sch["id"])
+    row = store.get_helper(sch["id"]) or {}
+    store.log(sch.get("entity_id") or "", sch["id"],
+              "planning suspendu par %s (switch off)" % (row.get("entity_id") or "son switch"),
+              True)
+
+
 def tick(force_now=None):
     if not store.setting_bool("engine_enabled"):
         return
     nowdt = force_now or datetime.datetime.now()
     dow = nowdt.weekday()
     hour = nowdt.hour
+    gates = gate_states()
     for sch in store.list_schedules():
         if not (sch["enabled"] and sch["active"]):
             continue
+        if gates is not None and gates.get(sch["id"]) == "off":
+            _suspend(sch)
+            continue
+        if sch["id"] in _gated:
+            _gated.discard(sch["id"])
+            store.log(sch.get("entity_id") or "", sch["id"],
+                      "planning réactivé par son switch HA", True)
         for eid in sch["entities"]:
             action = action_at(sch["slots"], eid, nowdt)
             sig = json.dumps(action, sort_keys=True) if action else None
@@ -156,6 +214,8 @@ def status():
     return {"engine_enabled": store.setting_bool("engine_enabled"),
             "dry_run": store.setting_bool("dry_run"),
             "last_tick": _state["last_tick"], "last_error": _state["last_error"],
+            "suspended": sorted(_gated),
+            "gate_ok": _gate["states"] is not None,
             "applied": dict(_applied)}
 
 

@@ -13,6 +13,7 @@ CLIM = "climate.cuisine_room_temperature"
 SWITCH = "switch.prise_chauffage_salle_de_bain"
 
 results = []
+ENV = None
 
 
 def check(name, cond, extra=""):
@@ -35,6 +36,31 @@ def req(path, method="GET", body=None, headers=None):
             return e.code, json.loads(raw)
         except Exception:
             return e.code, {"raw": raw.decode("utf-8", "replace")[:200]}
+
+
+
+def mock_state(eid):
+    for st in json.loads(urllib.request.urlopen(MOCK + "api/states").read()):
+        if st["entity_id"] == eid:
+            return st["state"]
+    return None
+
+
+def mock_setstate(eid, state):
+    req_mock("_setstate", {"entity_id": eid, "state": state})
+
+
+def req_mock(path, body=None):
+    data = json.dumps(body or {}).encode()
+    r = urllib.request.Request(MOCK + path.lstrip("/"), data=data, method="POST",
+                               headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(r, timeout=10) as resp:
+        return json.loads(resp.read() or b"{}")
+
+
+def tick_now():
+    script = ("import sys; sys.path.insert(0, %r); import engine; engine.tick(); print('ok')" % APP)
+    return subprocess.run([sys.executable, "-c", script], env=ENV, capture_output=True, text=True)
 
 
 def wait_port(port, secs=15):
@@ -67,9 +93,11 @@ def main():
     shutil.rmtree(DATA, ignore_errors=True)
     os.makedirs(DATA, exist_ok=True)
     env = dict(os.environ)
+    global ENV
     env.update({"PLANNING_HA_URL": MOCK + "api", "PLANNING_HA_TOKEN": "sim-token",
                 "PLANNING_DATA_DIR": DATA, "PLANNING_PORT": str(APP_PORT),
                 "PYTHONPATH": ADDDIR, "PYTHONUNBUFFERED": "1"})
+    ENV = env
     mock = subprocess.Popen([sys.executable, "-u", os.path.join(ROOT, "tests", "mock_ha.py"), str(MOCK_PORT)], env=env)
     app = subprocess.Popen([sys.executable, "-u", "app/main.py"], cwd=ADDDIR, env=env,
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -84,7 +112,7 @@ def main():
         code, cfg = req("api/config")
         check("GET api/config", code == 200 and cfg["ha"]["ok"], cfg.get("ha"))
         check("filtre des domaines", cfg["entities_count"] == 5, cfg["entities_count"])
-        check("version 1.3.0", cfg["version"] == "1.3.0", cfg["version"])
+        check("version 1.4.0", cfg["version"] == "1.4.0", cfg["version"])
         code, ents = req("api/entities")
         clim = [e for e in ents["entities"] if e["entity_id"] == CLIM][0]
         check("modes clim lus", "heat_cool" in clim["hvac_modes"] and clim["fan_modes"],
@@ -268,9 +296,56 @@ def main():
         svcs = [c["service"] for c in mock_calls()]
         check("moteur: switch.allume depuis un planning multi-entites", "switch.turn_on" in svcs, svcs)
 
+
+        # 9bis. switch par planning : le moteur obeit au switch HA
+        ent = "input_boolean.planning_ha_semaine_renommee"
+        check("switch cree allume pour un planning actif", mock_state(ent) == "on", mock_state(ent))
+        req("api/schedules/%s/slot" % s1["id"], "POST",
+            {"key": key, "entity_id": SWITCH, "action": {"action": "on", "minute": 0}})
+        mock_reset()
+        tick_now()
+        svcs = [c["service"] for c in mock_calls()]
+        check("switch on : le planning applique", "switch.turn_on" in svcs, svcs)
+
+        req_mock("api/services/input_boolean/turn_off", {"entity_id": ent})
+        mock_reset()
+        tick_now()
+        check("switch off : plus aucun appel du planning", mock_calls() == [], mock_calls())
+        code, lg = req("api/log")
+        check("journal: suspension tracee", "suspendu" in " ".join(x["message"] for x in lg["log"]))
+        code, lst = req("api/schedules")
+        me = [p for p in lst["schedules"] if p["id"] == s1["id"]][0]
+        check("etat du switch expose par l'API", me.get("helper_state") == "off", me.get("helper_state"))
+        other = [p for p in lst["schedules"] if p["id"] != s1["id"]]
+        check("le switch d'un planning ne coupe pas les autres actifs",
+              all(p.get("helper_state") != "off" for p in other if p.get("active")),
+              [(p["name"], p.get("active"), p.get("helper_state")) for p in other])
+        inactive = [p for p in other if not p.get("active") and p.get("helper_state")]
+        check("un planning inactif a son switch eteint",
+              all(p.get("helper_state") == "off" for p in inactive),
+              [(p["name"], p.get("helper_state")) for p in inactive])
+
+        req_mock("api/services/input_boolean/turn_on", {"entity_id": ent})
+        mock_reset()
+        tick_now()
+        svcs = [c["service"] for c in mock_calls()]
+        check("switch on : reprise immediate du creneau courant", "switch.turn_on" in svcs, svcs)
+
+        req("api/schedules/%s/active" % s1["id"], "POST", {"active": False})
+        check("desactiver le planning eteint son switch", mock_state(ent) == "off", mock_state(ent))
+        req("api/schedules/%s/activate" % s1["id"], "POST", {})
+        check("activer le planning rallume son switch", mock_state(ent) == "on", mock_state(ent))
+
+        mock_setstate(ent, "unavailable")
+        mock_reset()
+        tick_now()
+        svcs = [c["service"] for c in mock_calls()]
+        check("switch indisponible : le moteur ne bloque pas", "switch.turn_on" in svcs, svcs)
+        mock_setstate(ent, "on")
+
         # 10. ingress
         code, d = req("api/hassio_ingress/TOK/api/config", headers={"X-Ingress-Path": "/api/hassio_ingress/TOK"})
-        check("ingress: api derriere prefixe", code == 200 and d["version"] == "1.3.0", code)
+        check("ingress: api derriere prefixe", code == 200 and d["version"] == "1.4.0", code)
         r = urllib.request.Request(BASE + "api/hassio_ingress/TOK/style.css",
                                    headers={"X-Ingress-Path": "/api/hassio_ingress/TOK"})
         with urllib.request.urlopen(r) as resp:

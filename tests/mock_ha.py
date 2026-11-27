@@ -63,9 +63,22 @@ class H(BaseHTTPRequestHandler):
         if p == "/_reset":
             CALLS.clear()
             return self._j(200, {"ok": True})
+        if p == "/_setstate":
+            with _lock:
+                for s in STATES:
+                    if s["entity_id"] == (body or {}).get("entity_id"):
+                        s["state"] = (body or {}).get("state")
+                        return self._j(200, s)
+            return self._j(404, {"error": "entite inconnue"})
         if p.startswith("/api/services/"):
             parts = p.strip("/").split("/")
             CALLS.append({"service": parts[2] + "." + parts[3], "data": body})
+            if parts[2] == "input_boolean" and parts[3] in ("turn_on", "turn_off"):
+                new = "on" if parts[3] == "turn_on" else "off"
+                with _lock:
+                    for s in STATES:
+                        if s["entity_id"] == (body or {}).get("entity_id"):
+                            s["state"] = new
             return self._j(200, [])
         return self._j(404, {"error": "nope"})
 
