@@ -1,0 +1,288 @@
+diff --git a/automation-flow-studio/README.md b/automation-flow-studio/README.md
+index 4588e94..a64e6fc 100644
+--- a/automation-flow-studio/README.md
++++ b/automation-flow-studio/README.md
+@@ -100,8 +100,11 @@ docker run -d --name automation-flow-studio --restart unless-stopped \
+ 4. Démarrez-le : une icône **Flow Studio** s'ajoute à la barre latérale.
+ 
+ En add-on, l'accès à Home Assistant passe par le jeton du Supervisor : rien à
+-configurer, l'interface est servie par l'ingress (aucun port à ouvrir) et
+-`AFS_DEPLOY_MODE` vaut `api` par défaut (écriture directe dans HA).
++configurer — l'écran d'installation et les Réglages ne demandent **ni URL ni
++jeton** depuis 1.0.7, la paire `http://supervisor/core/api` + jeton Supervisor
++étant utilisée automatiquement. L'interface est servie par l'ingress (aucun
++port à ouvrir) et `AFS_DEPLOY_MODE` vaut `api` par défaut (écriture directe
++dans HA).
+ 
+ ### B. Dépôt d'add-ons GitHub
+ 
+@@ -121,8 +124,11 @@ Au premier démarrage, si aucun compte n'existe, l'application affiche un
+ **écran d'installation** (`/setup`) :
+ 
+ 1. création de l'identifiant et du mot de passe ;
+-2. URL de l'API Home Assistant (`http://<ip>:8123/api` — le `/api` final est
+-   obligatoire, l'écran le signale) et **jeton d'accès longue durée** ;
++2. **en conteneur autonome seulement** : URL de l'API Home Assistant
++   (`http://<ip>:8123/api` — le `/api` final est obligatoire, l'écran le
++   signale) et **jeton d'accès longue durée**, ou les deux champs vides pour
++   éditer sans connexion ; **en add-on ces deux champs n'existent pas**, le
++   Supervisor fournit URL et jeton ;
+ 3. **test de connexion** au moment de l'enregistrement.
+ 
+ L'écran se verrouille ensuite : dès qu'un compte existe, `/setup` répond
+diff --git a/automation-flow-studio/app/main.py b/automation-flow-studio/app/main.py
+index 6825c97..9b79e5b 100644
+--- a/automation-flow-studio/app/main.py
++++ b/automation-flow-studio/app/main.py
+@@ -21,7 +21,7 @@ from .parser import ParseError, yaml_to_flow
+ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ # web/ vit sous app/ (en conteneur : /app/app/main.py -> /app/app/web)
+ WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
+-VERSION = "1.0.6"
++VERSION = "1.0.7"
+ 
+ 
+ def load_options():
+@@ -99,6 +99,7 @@ app.wsgi_app = _IngressMiddleware(app.wsgi_app)
+ #: pages et points d'entrée accessibles sans être connecté
+ OPEN_PATHS = {
+     "/api/health",
++    "/api/mode",
+     "/api/session",
+     "/api/setup",
+     "/api/login",
+@@ -181,6 +182,16 @@ def _next_target(default="/"):
+     return target
+ 
+ 
++@app.get("/api/mode")
++def mode():
++    """Mode de déploiement, lisible sans session (écran /setup)."""
++    return jsonify({
++        "ok": True,
++        "version": VERSION,
++        "supervisor_mode": app_settings.supervisor_mode(),
++    })
++
++
+ @app.get("/setup")
+ def setup_page():
+     """Écran d'installation : accessible seulement tant qu'aucun compte n'existe."""
+@@ -230,6 +241,9 @@ def setup_submit():
+     ha_url = str(body.get("ha_url") or "").strip()
+     ha_token = str(body.get("ha_token") or "").strip()
+     force = bool(body.get("force"))
++    if app_settings.supervisor_mode():
++        # add-on : rien à saisir, le Supervisor fournit l'URL et le jeton
++        ha_url = ha_token = ""
+ 
+     if len(user) < 3:
+         return fail("Identifiant trop court (3 caractères minimum).")
+@@ -303,6 +317,8 @@ def settings_test():
+     url = str(body.get("ha_url") or "").strip()
+     token = str(body.get("ha_token") or "").strip()
+     current_url, current_token, _sources = app_settings.ha_config()
++    if app_settings.supervisor_mode():
++        url, token = "", ""   # add-on : la paire vient du Supervisor
+     ok, message = probe(url or current_url, token or current_token)
+     return jsonify({"ok": ok, "message": message})
+ 
+@@ -344,7 +360,12 @@ def settings_update():
+ 
+     # --- connexion Home Assistant --------------------------------------
+     ha_check = None
+-    if body.get("ha_url") is not None or body.get("ha_token") is not None:
++    if app_settings.supervisor_mode():
++        if body.get("ha_url") is not None or body.get("ha_token") is not None:
++            warnings.append("Add-on : la connexion Home Assistant est fournie par le "
++                            "Supervisor (http://supervisor/core/api) — aucune URL ni "
++                            "jeton à saisir.")
++    elif body.get("ha_url") is not None or body.get("ha_token") is not None:
+         current_url, current_token, sources = app_settings.ha_config()
+         target_url = str(body.get("ha_url") or "").strip() or current_url
+         target_token = str(body.get("ha_token") or "").strip() or current_token
+@@ -397,6 +418,7 @@ def config():
+         "auth_mode": "session",
+         "user": _session_user(),
+         "setup_required": not app_settings.configured(),
++        "supervisor_mode": app_settings.supervisor_mode(),
+         "ha_available": ha.available,
+         "data_dir": str(storage.DATA_DIR),
+     })
+diff --git a/automation-flow-studio/app/settings.py b/automation-flow-studio/app/settings.py
+index 197f5aa..bbc68ba 100644
+--- a/automation-flow-studio/app/settings.py
++++ b/automation-flow-studio/app/settings.py
+@@ -144,19 +144,37 @@ def set_account(user, password) -> None:
+ # --------------------------------------------------------------------------
+ # connexion Home Assistant
+ # --------------------------------------------------------------------------
++SUPERVISOR_URL = "http://supervisor/core/api"
++
++
++def supervisor_token() -> str:
++    """Jeton injecté par le Supervisor quand l'app tourne en add-on."""
++    return (os.environ.get("SUPERVISOR_TOKEN")
++            or os.environ.get("HASSIO_TOKEN")
++            or "").strip()
++
++
++def supervisor_mode() -> bool:
++    """Vrai dans l'add-on : URL et jeton viennent du Supervisor."""
++    return bool(supervisor_token())
++
++
+ def env_ha():
+     url = (os.environ.get("AFS_HA_URL") or "").strip()
+-    token = (
+-        os.environ.get("SUPERVISOR_TOKEN")
+-        or os.environ.get("HASSIO_TOKEN")
+-        or os.environ.get("AFS_HA_TOKEN")
+-        or ""
+-    ).strip()
++    token = supervisor_token() or (os.environ.get("AFS_HA_TOKEN") or "").strip()
+     return url, token
+ 
+ 
+ def ha_config():
+-    """(url, token, sources) — env champ par champ, sinon settings.json."""
++    """(url, token, sources) — env champ par champ, sinon settings.json.
++
++    En add-on, la paire URL/jeton vient du Supervisor et n'est JAMAIS lue dans
++    settings.json : un jeton Supervisor associé à une URL LAN ou publique
++    répond 401 sur toutes les routes, et un jeton longue durée n'a aucune
++    raison d'être stocké quand l'add-on peut s'authentifier tout seul.
++    """
++    if supervisor_mode():
++        return SUPERVISOR_URL, supervisor_token(), {"url": "supervisor", "token": "supervisor"}
+     env_url, env_token = env_ha()
+     data = read()
+     stored_url = str(data.get("ha_url") or "").strip()
+@@ -203,6 +221,7 @@ def snapshot():
+         "ha_url": url,
+         "ha_token_set": bool(token),
+         "ha_sources": sources,
++        "supervisor_mode": supervisor_mode(),
+         "settings_file": str(SETTINGS_FILE),
+         "configured": bool(user),
+     }
+diff --git a/automation-flow-studio/app/web/app.js b/automation-flow-studio/app/web/app.js
+index c3f5865..ad5117b 100644
+--- a/automation-flow-studio/app/web/app.js
++++ b/automation-flow-studio/app/web/app.js
+@@ -507,6 +507,45 @@ async function openFlow(id) {
+ /* --------------------------------- réglages ------------------------------- */
+ function settingsFormHtml(data) {
+   const env = data.env_locked || {};
++  if (data.supervisor_mode) {
++    return `
++    <div class="settings-form">
++      <p class="muted">Réglages enregistrés dans <code>${esc(data.settings_file)}</code>
++        (droits 600). Les variables d'environnement gardent la priorité si elles sont posées.</p>
++
++      <h4>Compte d'accès</h4>
++      ${env.auth ? `<p class="muted">Identifiant et mot de passe sont pilotés par
++        l'environnement (AFS_AUTH_USER / AFS_AUTH_PASSWORD) : non modifiables ici.</p>` : ""}
++      <div class="row">
++        <label>Identifiant
++          <input id="set-user" type="text" value="${esc(data.user)}" ${env.auth ? "disabled" : ""}>
++        </label>
++      </div>
++      ${env.auth ? "" : `
++      <div class="row">
++        <label>Mot de passe actuel
++          <input id="set-current" type="password" autocomplete="current-password">
++        </label>
++        <label>Nouveau mot de passe
++          <input id="set-new" type="password" autocomplete="new-password" placeholder="inchangé">
++        </label>
++        <label>Confirmation
++          <input id="set-confirm" type="password" autocomplete="new-password">
++        </label>
++      </div>
++      <p class="muted">Le mot de passe actuel n'est demandé que pour renommer le compte
++        ou changer le mot de passe.</p>`}
++
++      <h4>Connexion Home Assistant</h4>
++      <p class="muted">Add-on : connexion fournie automatiquement par le Supervisor
++        (<code>http://supervisor/core/api</code>). Aucune URL ni jeton à saisir,
++        aucun jeton n'est enregistré.</p>
++      <div class="auth-actions">
++        <button type="button" class="btn" id="set-test">Tester la connexion</button>
++      </div>
++      <p id="set-status" class="auth-status"></p>
++    </div>`;
++  }
+   const tokenBadge = data.ha_token_set
+     ? `<span class="hint">(un jeton est déjà enregistré — laisser vide pour le conserver)</span>`
+     : `<span class="hint">(aucun jeton enregistré)</span>`;
+@@ -556,10 +595,11 @@ function settingsFormHtml(data) {
+ }
+ 
+ function settingsPayload() {
+-  const payload = {
+-    ha_url: document.getElementById("set-ha-url").value,
+-    ha_token: document.getElementById("set-ha-token").value
+-  };
++  const payload = {};
++  const urlField = document.getElementById("set-ha-url");
++  const tokenField = document.getElementById("set-ha-token");
++  if (urlField) payload.ha_url = urlField.value;
++  if (tokenField) payload.ha_token = tokenField.value;
+   const userField = document.getElementById("set-user");
+   const newField = document.getElementById("set-new");
+   if (userField && !userField.disabled) payload.user = userField.value;
+@@ -614,8 +654,8 @@ async function openSettings() {
+       const result = await api("api/settings/test", {
+         method: "POST",
+         body: JSON.stringify({
+-          ha_url: document.getElementById("set-ha-url").value,
+-          ha_token: document.getElementById("set-ha-token").value
++          ha_url: (document.getElementById("set-ha-url") || {}).value || "",
++          ha_token: (document.getElementById("set-ha-token") || {}).value || ""
+         })
+       });
+       status.textContent = result.message;
+diff --git a/automation-flow-studio/app/web/setup.html b/automation-flow-studio/app/web/setup.html
+index 346a863..5a1dc1a 100644
+--- a/automation-flow-studio/app/web/setup.html
++++ b/automation-flow-studio/app/web/setup.html
+@@ -33,7 +33,7 @@
+         </label>
+       </fieldset>
+ 
+-      <fieldset>
++      <fieldset id="ha-fields">
+         <legend>Connexion Home Assistant</legend>
+         <label>URL de l'API
+           <input id="ha_url" name="ha_url" type="text" placeholder="http://homeassistant.local:8123/api">
+@@ -65,6 +65,18 @@
+ <script>
+ (function () {
+   const form = document.getElementById("setup-form");
++
++  // add-on : la connexion HA vient du Supervisor, aucun champ à remplir
++  // (URL relative : la page vit sous /api/hassio_ingress/<jeton>/)
++  fetch("api/mode").then(r => r.json()).then(mode => {
++    if (!mode || !mode.supervisor_mode) return;
++    const fields = document.getElementById("ha-fields");
++    if (!fields) return;
++    fields.innerHTML = "<legend>Connexion Home Assistant</legend>" +
++      "<p class=\"hint\">Add-on : Home Assistant est joint automatiquement via le " +
++      "Supervisor (http://supervisor/core/api). Rien à saisir, aucun jeton à stocker. " +
++      "La connexion se teste depuis Réglages une fois le compte créé.</p>";
++  }).catch(() => {});
+   const status = document.getElementById("auth-status");
+   const forceBox = document.getElementById("force-box");
+ 
+diff --git a/automation-flow-studio/config.yaml b/automation-flow-studio/config.yaml
+index 53e6e9b..9e89bc0 100644
+--- a/automation-flow-studio/config.yaml
++++ b/automation-flow-studio/config.yaml
+@@ -1,5 +1,5 @@
+ name: "Automation Flow Studio"
+-version: "1.0.6"
++version: "1.0.7"
+ slug: "automation_flow_studio"
+ description: "Schématisez, éditez (schéma / visuel / YAML) et déployez vos automatisations Home Assistant"
+ url: "https://github.com/noboonone/automation-flow-studio"

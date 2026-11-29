@@ -100,8 +100,11 @@ docker run -d --name automation-flow-studio --restart unless-stopped \
 4. Démarrez-le : une icône **Flow Studio** s'ajoute à la barre latérale.
 
 En add-on, l'accès à Home Assistant passe par le jeton du Supervisor : rien à
-configurer, l'interface est servie par l'ingress (aucun port à ouvrir) et
-`AFS_DEPLOY_MODE` vaut `api` par défaut (écriture directe dans HA).
+configurer — l'écran d'installation et les Réglages ne demandent **ni URL ni
+jeton** depuis 1.0.7, la paire `http://supervisor/core/api` + jeton Supervisor
+étant utilisée automatiquement. L'interface est servie par l'ingress (aucun
+port à ouvrir) et `AFS_DEPLOY_MODE` vaut `api` par défaut (écriture directe
+dans HA).
 
 ### B. Dépôt d'add-ons GitHub
 
@@ -121,8 +124,11 @@ Au premier démarrage, si aucun compte n'existe, l'application affiche un
 **écran d'installation** (`/setup`) :
 
 1. création de l'identifiant et du mot de passe ;
-2. URL de l'API Home Assistant (`http://<ip>:8123/api` — le `/api` final est
-   obligatoire, l'écran le signale) et **jeton d'accès longue durée** ;
+2. **en conteneur autonome seulement** : URL de l'API Home Assistant
+   (`http://<ip>:8123/api` — le `/api` final est obligatoire, l'écran le
+   signale) et **jeton d'accès longue durée**, ou les deux champs vides pour
+   éditer sans connexion ; **en add-on ces deux champs n'existent pas**, le
+   Supervisor fournit URL et jeton ;
 3. **test de connexion** au moment de l'enregistrement.
 
 L'écran se verrouille ensuite : dès qu'un compte existe, `/setup` répond

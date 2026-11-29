@@ -507,6 +507,45 @@ async function openFlow(id) {
 /* --------------------------------- réglages ------------------------------- */
 function settingsFormHtml(data) {
   const env = data.env_locked || {};
+  if (data.supervisor_mode) {
+    return `
+    <div class="settings-form">
+      <p class="muted">Réglages enregistrés dans <code>${esc(data.settings_file)}</code>
+        (droits 600). Les variables d'environnement gardent la priorité si elles sont posées.</p>
+
+      <h4>Compte d'accès</h4>
+      ${env.auth ? `<p class="muted">Identifiant et mot de passe sont pilotés par
+        l'environnement (AFS_AUTH_USER / AFS_AUTH_PASSWORD) : non modifiables ici.</p>` : ""}
+      <div class="row">
+        <label>Identifiant
+          <input id="set-user" type="text" value="${esc(data.user)}" ${env.auth ? "disabled" : ""}>
+        </label>
+      </div>
+      ${env.auth ? "" : `
+      <div class="row">
+        <label>Mot de passe actuel
+          <input id="set-current" type="password" autocomplete="current-password">
+        </label>
+        <label>Nouveau mot de passe
+          <input id="set-new" type="password" autocomplete="new-password" placeholder="inchangé">
+        </label>
+        <label>Confirmation
+          <input id="set-confirm" type="password" autocomplete="new-password">
+        </label>
+      </div>
+      <p class="muted">Le mot de passe actuel n'est demandé que pour renommer le compte
+        ou changer le mot de passe.</p>`}
+
+      <h4>Connexion Home Assistant</h4>
+      <p class="muted">Add-on : connexion fournie automatiquement par le Supervisor
+        (<code>http://supervisor/core/api</code>). Aucune URL ni jeton à saisir,
+        aucun jeton n'est enregistré.</p>
+      <div class="auth-actions">
+        <button type="button" class="btn" id="set-test">Tester la connexion</button>
+      </div>
+      <p id="set-status" class="auth-status"></p>
+    </div>`;
+  }
   const tokenBadge = data.ha_token_set
     ? `<span class="hint">(un jeton est déjà enregistré — laisser vide pour le conserver)</span>`
     : `<span class="hint">(aucun jeton enregistré)</span>`;
@@ -556,10 +595,11 @@ function settingsFormHtml(data) {
 }
 
 function settingsPayload() {
-  const payload = {
-    ha_url: document.getElementById("set-ha-url").value,
-    ha_token: document.getElementById("set-ha-token").value
-  };
+  const payload = {};
+  const urlField = document.getElementById("set-ha-url");
+  const tokenField = document.getElementById("set-ha-token");
+  if (urlField) payload.ha_url = urlField.value;
+  if (tokenField) payload.ha_token = tokenField.value;
   const userField = document.getElementById("set-user");
   const newField = document.getElementById("set-new");
   if (userField && !userField.disabled) payload.user = userField.value;
@@ -614,8 +654,8 @@ async function openSettings() {
       const result = await api("api/settings/test", {
         method: "POST",
         body: JSON.stringify({
-          ha_url: document.getElementById("set-ha-url").value,
-          ha_token: document.getElementById("set-ha-token").value
+          ha_url: (document.getElementById("set-ha-url") || {}).value || "",
+          ha_token: (document.getElementById("set-ha-token") || {}).value || ""
         })
       });
       status.textContent = result.message;

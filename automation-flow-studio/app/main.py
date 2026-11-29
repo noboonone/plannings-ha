@@ -21,7 +21,7 @@ from .parser import ParseError, yaml_to_flow
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # web/ vit sous app/ (en conteneur : /app/app/main.py -> /app/app/web)
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
-VERSION = "1.0.6"
+VERSION = "1.0.7"
 
 
 def load_options():
@@ -99,6 +99,7 @@ app.wsgi_app = _IngressMiddleware(app.wsgi_app)
 #: pages et points d'entrée accessibles sans être connecté
 OPEN_PATHS = {
     "/api/health",
+    "/api/mode",
     "/api/session",
     "/api/setup",
     "/api/login",
@@ -181,6 +182,16 @@ def _next_target(default="/"):
     return target
 
 
+@app.get("/api/mode")
+def mode():
+    """Mode de déploiement, lisible sans session (écran /setup)."""
+    return jsonify({
+        "ok": True,
+        "version": VERSION,
+        "supervisor_mode": app_settings.supervisor_mode(),
+    })
+
+
 @app.get("/setup")
 def setup_page():
     """Écran d'installation : accessible seulement tant qu'aucun compte n'existe."""
@@ -230,6 +241,9 @@ def setup_submit():
     ha_url = str(body.get("ha_url") or "").strip()
     ha_token = str(body.get("ha_token") or "").strip()
     force = bool(body.get("force"))
+    if app_settings.supervisor_mode():
+        # add-on : rien à saisir, le Supervisor fournit l'URL et le jeton
+        ha_url = ha_token = ""
 
     if len(user) < 3:
         return fail("Identifiant trop court (3 caractères minimum).")
@@ -303,6 +317,8 @@ def settings_test():
     url = str(body.get("ha_url") or "").strip()
     token = str(body.get("ha_token") or "").strip()
     current_url, current_token, _sources = app_settings.ha_config()
+    if app_settings.supervisor_mode():
+        url, token = "", ""   # add-on : la paire vient du Supervisor
     ok, message = probe(url or current_url, token or current_token)
     return jsonify({"ok": ok, "message": message})
 
@@ -344,7 +360,12 @@ def settings_update():
 
     # --- connexion Home Assistant --------------------------------------
     ha_check = None
-    if body.get("ha_url") is not None or body.get("ha_token") is not None:
+    if app_settings.supervisor_mode():
+        if body.get("ha_url") is not None or body.get("ha_token") is not None:
+            warnings.append("Add-on : la connexion Home Assistant est fournie par le "
+                            "Supervisor (http://supervisor/core/api) — aucune URL ni "
+                            "jeton à saisir.")
+    elif body.get("ha_url") is not None or body.get("ha_token") is not None:
         current_url, current_token, sources = app_settings.ha_config()
         target_url = str(body.get("ha_url") or "").strip() or current_url
         target_token = str(body.get("ha_token") or "").strip() or current_token
@@ -397,6 +418,7 @@ def config():
         "auth_mode": "session",
         "user": _session_user(),
         "setup_required": not app_settings.configured(),
+        "supervisor_mode": app_settings.supervisor_mode(),
         "ha_available": ha.available,
         "data_dir": str(storage.DATA_DIR),
     })

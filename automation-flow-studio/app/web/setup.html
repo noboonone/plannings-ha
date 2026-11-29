@@ -33,7 +33,7 @@
         </label>
       </fieldset>
 
-      <fieldset>
+      <fieldset id="ha-fields">
         <legend>Connexion Home Assistant</legend>
         <label>URL de l'API
           <input id="ha_url" name="ha_url" type="text" placeholder="http://homeassistant.local:8123/api">
@@ -65,6 +65,18 @@
 <script>
 (function () {
   const form = document.getElementById("setup-form");
+
+  // add-on : la connexion HA vient du Supervisor, aucun champ à remplir
+  // (URL relative : la page vit sous /api/hassio_ingress/<jeton>/)
+  fetch("api/mode").then(r => r.json()).then(mode => {
+    if (!mode || !mode.supervisor_mode) return;
+    const fields = document.getElementById("ha-fields");
+    if (!fields) return;
+    fields.innerHTML = "<legend>Connexion Home Assistant</legend>" +
+      "<p class=\"hint\">Add-on : Home Assistant est joint automatiquement via le " +
+      "Supervisor (http://supervisor/core/api). Rien à saisir, aucun jeton à stocker. " +
+      "La connexion se teste depuis Réglages une fois le compte créé.</p>";
+  }).catch(() => {});
   const status = document.getElementById("auth-status");
   const forceBox = document.getElementById("force-box");
 

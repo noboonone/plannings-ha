@@ -1,5 +1,5 @@
 name: "Automation Flow Studio"
-version: "1.0.6"
+version: "1.0.7"
 slug: "automation_flow_studio"
 description: "Schématisez, éditez (schéma / visuel / YAML) et déployez vos automatisations Home Assistant"
 url: "https://github.com/noboonone/automation-flow-studio"

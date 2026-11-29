@@ -144,19 +144,37 @@ def set_account(user, password) -> None:
 # --------------------------------------------------------------------------
 # connexion Home Assistant
 # --------------------------------------------------------------------------
+SUPERVISOR_URL = "http://supervisor/core/api"
+
+
+def supervisor_token() -> str:
+    """Jeton injecté par le Supervisor quand l'app tourne en add-on."""
+    return (os.environ.get("SUPERVISOR_TOKEN")
+            or os.environ.get("HASSIO_TOKEN")
+            or "").strip()
+
+
+def supervisor_mode() -> bool:
+    """Vrai dans l'add-on : URL et jeton viennent du Supervisor."""
+    return bool(supervisor_token())
+
+
 def env_ha():
     url = (os.environ.get("AFS_HA_URL") or "").strip()
-    token = (
-        os.environ.get("SUPERVISOR_TOKEN")
-        or os.environ.get("HASSIO_TOKEN")
-        or os.environ.get("AFS_HA_TOKEN")
-        or ""
-    ).strip()
+    token = supervisor_token() or (os.environ.get("AFS_HA_TOKEN") or "").strip()
     return url, token
 
 
 def ha_config():
-    """(url, token, sources) — env champ par champ, sinon settings.json."""
+    """(url, token, sources) — env champ par champ, sinon settings.json.
+
+    En add-on, la paire URL/jeton vient du Supervisor et n'est JAMAIS lue dans
+    settings.json : un jeton Supervisor associé à une URL LAN ou publique
+    répond 401 sur toutes les routes, et un jeton longue durée n'a aucune
+    raison d'être stocké quand l'add-on peut s'authentifier tout seul.
+    """
+    if supervisor_mode():
+        return SUPERVISOR_URL, supervisor_token(), {"url": "supervisor", "token": "supervisor"}
     env_url, env_token = env_ha()
     data = read()
     stored_url = str(data.get("ha_url") or "").strip()
@@ -203,6 +221,7 @@ def snapshot():
         "ha_url": url,
         "ha_token_set": bool(token),
         "ha_sources": sources,
+        "supervisor_mode": supervisor_mode(),
         "settings_file": str(SETTINGS_FILE),
         "configured": bool(user),
     }
