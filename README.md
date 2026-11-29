@@ -1,4 +1,4 @@
-# Noboon — depot d'add-ons Home Assistant
+# Noboon HA — dépôt d'add-ons Home Assistant
 
 Un seul depot d'add-ons Home Assistant, trois modules.
 
