@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flow Studio — installation</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="auth">
+
+<div class="auth-wrap">
+  <div class="auth-card">
+    <div class="auth-brand"><span class="logo">🧩</span> <span>Flow Studio</span></div>
+    <h1>Première configuration</h1>
+    <p class="auth-intro">
+      Créez le compte qui protège l'interface, puis renseignez la connexion
+      Home Assistant. Tout est enregistré côté serveur dans un fichier en
+      droits restreints (600) : rien ne transite par le navigateur au-delà de
+      ce formulaire, et le jeton n'est jamais réaffiché.
+    </p>
+
+    <form id="setup-form" autocomplete="off">
+      <fieldset>
+        <legend>Compte d'accès</legend>
+        <label>Identifiant
+          <input id="user" name="user" type="text" autocomplete="username" required minlength="3">
+        </label>
+        <label>Mot de passe <span class="hint">(8 caractères minimum)</span>
+          <input id="password" name="password" type="password" autocomplete="new-password" required minlength="8">
+        </label>
+        <label>Confirmation
+          <input id="password_confirm" name="password_confirm" type="password" autocomplete="new-password" required minlength="8">
+        </label>
+      </fieldset>
+
+      <fieldset>
+        <legend>Connexion Home Assistant</legend>
+        <label>URL de l'API
+          <input id="ha_url" name="ha_url" type="text" placeholder="http://homeassistant.local:8123/api">
+        </label>
+        <p class="hint">Doit se terminer par <code>/api</code> (ex. <code>http://192.0.2.10:8123/api</code>).</p>
+        <label>Jeton d'accès longue durée
+          <input id="ha_token" name="ha_token" type="password" autocomplete="off" placeholder="collez le jeton ici">
+        </label>
+        <p class="hint">
+          Profil HA → onglet Sécurité → « Jetons d'accès longue durée » → Créer un jeton.
+          Laissez les deux champs vides si vous voulez éditer sans connexion à Home Assistant.
+        </p>
+      </fieldset>
+
+      <div class="auth-actions">
+        <button type="submit" class="btn primary" id="setup-submit">Créer le compte et tester</button>
+      </div>
+    </form>
+
+    <p id="auth-status" class="auth-status"></p>
+    <div id="force-box" class="hidden">
+      <p class="auth-warn">Vous pouvez enregistrer malgré l'échec du test : l'éditeur fonctionnera
+        pour le schéma et le YAML, mais pas pour les échanges avec Home Assistant.</p>
+      <button type="button" class="btn" id="setup-force">Enregistrer quand même</button>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  const form = document.getElementById("setup-form");
+  const status = document.getElementById("auth-status");
+  const forceBox = document.getElementById("force-box");
+
+  function say(message, isError) {
+    status.textContent = message || "";
+    status.classList.toggle("error", !!isError);
+    status.classList.toggle("ok", !isError && !!message);
+  }
+
+  async function submit(force) {
+    const body = {
+      user: document.getElementById("user").value,
+      password: document.getElementById("password").value,
+      password_confirm: document.getElementById("password_confirm").value,
+      ha_url: document.getElementById("ha_url").value,
+      ha_token: document.getElementById("ha_token").value,
+      force: !!force
+    };
+    say(force ? "Enregistrement…" : "Vérification…", false);
+    forceBox.classList.add("hidden");
+    let payload;
+    try {
+      const response = await fetch("api/setup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body)
+      });
+      payload = await response.json();
+    } catch (error) {
+      say("Erreur réseau : " + error.message, true);
+      return;
+    }
+    if (payload.ok) {
+      const check = payload.ha_check;
+      if (check && !check.ok) {
+        say("Compte créé. Connexion HA non validée : " + check.message, false);
+        setTimeout(() => { location.href = "./"; }, 1800);
+      } else {
+        say(check ? "Compte créé. " + check.message : "Compte créé.", false);
+        location.href = "./";
+      }
+      return;
+    }
+    say(payload.error || "Échec de l'installation.", true);
+    if (payload.can_force) forceBox.classList.remove("hidden");
+  }
+
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    submit(false);
+  });
+  document.getElementById("setup-force").addEventListener("click", () => submit(true));
+})();
+</script>
+</body>
+</html>

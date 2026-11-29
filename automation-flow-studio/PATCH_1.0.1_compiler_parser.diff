@@ -1,0 +1,136 @@
+--- /opt/data/cache/scratch/afs_orig/automation_flow_studio/app/compiler.py	2026-10-13 15:28:28.000000000 +0000
++++ /data/sorties/automation_flow_studio/app/compiler.py	2026-10-13 16:12:15.662248494 +0000
+@@ -298,13 +298,20 @@
+         return targets[0]
+ 
+     # ------------------------------------------------------------------
++    def _main_out(self, node_id):
++        """Sortie de la chaîne principale : une condition sort par « true »."""
++        node = self.nodes.get(node_id)
++        if node and node.get("type") == "condition":
++            return self.next_of(node_id, "true")
++        return self.next_of(node_id)
++
+     def _common_head(self, triggers):
+         """Chaîne de conditions partagée par TOUS les déclencheurs (hissable)."""
+         chains = []
+         for trig in triggers:
+             chain, cur = [], trig["id"]
+             while True:
+-                nxt = self.next_of(cur)
++                nxt = self._main_out(cur)
+                 if nxt is None:
+                     break
+                 node = self.nodes.get(nxt)
+@@ -338,10 +345,31 @@
+     def _after_head(self, trigger_id, head_ids):
+         cur = trigger_id
+         for head in head_ids:
+-            if self.next_of(cur) != head:
+-                return self.next_of(trigger_id)
++            if self._main_out(cur) != head:
++                return self._main_out(trigger_id)
+             cur = head
+-        return self.next_of(cur)
++        return self._main_out(cur)
++
++    def _top_ids(self, start):
++        """Identifiants des nœuds de la chaîne de premier niveau.
++
++        Sert à dédupliquer : deux déclencheurs qui convergent vers la même
++        chaîne produisent la même séquence d'identifiants, donc la même
++        séquence d'actions (la génération est déterministe par nœud)."""
++        ids, cur = [], start
++        while cur and cur not in ids:
++            ids.append(cur)
++            node = self.nodes.get(cur)
++            if node is None:
++                break
++            ntype = node.get("type")
++            if ntype in ("note", "action"):
++                cur = self.next_of(cur)
++            elif ntype == "repeat":
++                cur = self.next_of(cur, "out")
++            else:                       # condition / choose / parallel : fin de chaîne
++                break
++        return tuple(ids)
+ 
+     # ------------------------------------------------------------------
+     def build_sequence(self, start, stack=()):
+@@ -455,10 +483,19 @@
+                       for i in head_ids]
+ 
+         actions = []
++        seen_chains = set()
+         for trig in triggers:
+             start = self._after_head(trig["id"], head_ids)
+-            if start:
+-                actions.extend(self.build_sequence(start))
++            if not start:
++                continue
++            chain = self._top_ids(start)
++            if chain in seen_chains:
++                # Plusieurs déclencheurs convergent sur la même chaîne :
++                # on ne l'émet qu'une fois (sinon les actions sont rejouées
++                # à l'identique pour chaque déclencheur).
++                continue
++            seen_chains.add(chain)
++            actions.extend(self.build_sequence(start))
+ 
+         if not actions:
+             self.warnings.append(
+@@ -484,6 +521,9 @@
+         auto["mode"] = mode
+         if mode in ("queued", "parallel"):
+             auto["max"] = int(self.flow.get("max") or 10)
++        max_exceeded = self.flow.get("max_exceeded")
++        if max_exceeded:
++            auto["max_exceeded"] = max_exceeded
+ 
+         return auto
+ 
+--- /opt/data/cache/scratch/afs_orig/automation_flow_studio/app/parser.py	2026-10-13 15:28:28.000000000 +0000
++++ /data/sorties/automation_flow_studio/app/parser.py	2026-10-13 16:12:15.664248523 +0000
+@@ -300,14 +300,6 @@
+ 
+         trigger_ids = self.build_triggers(triggers)
+ 
+-        cond_entry, cond_exits = self.build_sequence(
+-            [{"condition": c.get("condition"), **{k: v for k, v in c.items()
+-                                                  if k != "condition"}}
+-             for c in conditions if isinstance(c, dict)]
+-            if all(isinstance(c, dict) for c in conditions) else [],
+-            depth=1,
+-        ) if conditions else (None, [])
+-
+         # Les conditions de tête sont chaînées en nœuds "condition"
+         cond_entry = None
+         cond_exits = []
+@@ -339,6 +331,7 @@
+             "description": automation.get("description") or "",
+             "mode": automation.get("mode") or "single",
+             "max": automation.get("max") or 10,
++            "max_exceeded": automation.get("max_exceeded") or "",
+             "options": {
+                 "syntax": "modern" if modern else "legacy",
+                 "head_conditions": bool(conditions),
+--- /opt/data/cache/scratch/afs_orig/automation_flow_studio/app/main.py	2026-10-13 15:52:19.000000000 +0000
++++ /data/sorties/automation_flow_studio/app/main.py	2026-10-13 16:12:15.665248537 +0000
+@@ -17,7 +17,7 @@
+ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ # web/ vit sous app/ (en conteneur : /app/app/main.py -> /app/app/web)
+ WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
+-VERSION = "1.0.0"
++VERSION = "1.0.1"
+ 
+ 
+ def load_options():
+--- /opt/data/cache/scratch/afs_orig/automation_flow_studio/config.yaml	2026-10-13 15:28:28.000000000 +0000
++++ /data/sorties/automation_flow_studio/config.yaml	2026-10-13 16:12:15.666248551 +0000
+@@ -1,5 +1,5 @@
+ name: "Automation Flow Studio"
+-version: "1.0.0"
++version: "1.0.1"
+ slug: "automation_flow_studio"
+ description: "Schématisez, éditez (schéma / visuel / YAML) et déployez vos automatisations Home Assistant"
+ url: "https://github.com/VOTRE_COMPTE/automation-flow-studio"

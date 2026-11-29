@@ -1,0 +1,138 @@
+diff -ruN ./app/main.py ../new/app/main.py
+--- a/app/main.py	2026-11-29 08:56:51.623257520 +0000
++++ b/app/main.py	2026-11-29 08:56:51.626257573 +0000
+@@ -62,6 +62,40 @@
+ )
+ ha = HomeAssistant()
+ 
++# --- correctif ingress (patch local) -----------------------------------------
++class _IngressMiddleware:
++    """Remet le prefixe ingress du Supervisor dans les URL absolues."""
++
++    def __init__(self, wsgi_app):
++        self._wsgi_app = wsgi_app
++
++    def __call__(self, environ, start_response):
++        prefix = (environ.get("HTTP_X_INGRESS_PATH")
++                  or environ.get("HTTP_X_FORWARDED_PREFIX") or "").rstrip("/")
++        if prefix:
++            path = environ.get("PATH_INFO") or ""
++            if path == prefix or path.startswith(prefix + "/"):
++                environ["PATH_INFO"] = path[len(prefix):] or "/"
++            environ["SCRIPT_NAME"] = prefix
++
++        def _start(status, headers, exc_info=None):
++            if prefix:
++                fixed = []
++                for name, value in headers:
++                    if (name.lower() == "location" and value.startswith("/")
++                            and value != prefix
++                            and not value.startswith(prefix + "/")):
++                        value = prefix + value
++                    fixed.append((name, value))
++                headers = fixed
++            return start_response(status, headers, exc_info)
++
++        return self._wsgi_app(environ, _start)
++
++
++app.wsgi_app = _IngressMiddleware(app.wsgi_app)
++# --- fin correctif ingress ---------------------------------------------------
++
+ #: pages et points d'entrée accessibles sans être connecté
+ OPEN_PATHS = {
+     "/api/health",
+@@ -140,7 +174,10 @@
+ def _next_target(default="/"):
+     target = request.values.get("next") or default
+     if not target.startswith("/") or target.startswith("//"):
+-        return default
++        target = default
++    root = (request.environ.get("SCRIPT_NAME") or "").rstrip("/")
++    if root and not target.startswith(root + "/"):
++        target = root + target
+     return target
+ 
+ 
+@@ -155,7 +192,7 @@
+             "<h1>Installation déjà faite</h1>"
+             "<p>Un compte existe : l'écran d'installation est verrouillé. "
+             "Passez par la page de connexion.</p>"
+-            "<p><a href='/login'>Se connecter</a></p>",
++            "<p><a href='login'>Se connecter</a></p>",
+             403,
+         )
+     return send_from_directory(WEB_DIR, "setup.html")
+diff -ruN ./app/web/login.html ../new/app/web/login.html
+--- a/app/web/login.html	2026-11-29 08:56:51.624257538 +0000
++++ b/app/web/login.html	2026-11-29 08:56:51.627257591 +0000
+@@ -4,7 +4,7 @@
+ <meta charset="utf-8">
+ <meta name="viewport" content="width=device-width, initial-scale=1">
+ <title>Flow Studio — connexion</title>
+-<link rel="stylesheet" href="/style.css">
++<link rel="stylesheet" href="style.css">
+ </head>
+ <body class="auth">
+ 
+@@ -34,7 +34,7 @@
+   const form = document.getElementById("login-form");
+   const status = document.getElementById("auth-status");
+   const params = new URLSearchParams(location.search);
+-  const next = params.get("next") || "/";
++  const next = params.get("next") || "";
+ 
+   function say(message, isError) {
+     status.textContent = message || "";
+@@ -46,7 +46,7 @@
+     say("Connexion…", false);
+     let payload;
+     try {
+-      const response = await fetch("/api/login", {
++      const response = await fetch("api/login", {
+         method: "POST",
+         headers: { "Content-Type": "application/json" },
+         body: JSON.stringify({
+@@ -60,7 +60,7 @@
+       return;
+     }
+     if (payload.ok) {
+-      location.href = payload.next || next;
++      location.href = payload.next || next || "./";
+       return;
+     }
+     say(payload.error || "Connexion refusée.", true);
+diff -ruN ./app/web/setup.html ../new/app/web/setup.html
+--- a/app/web/setup.html	2026-11-29 08:56:51.625257556 +0000
++++ b/app/web/setup.html	2026-11-29 08:56:51.628257609 +0000
+@@ -4,7 +4,7 @@
+ <meta charset="utf-8">
+ <meta name="viewport" content="width=device-width, initial-scale=1">
+ <title>Flow Studio — installation</title>
+-<link rel="stylesheet" href="/style.css">
++<link rel="stylesheet" href="style.css">
+ </head>
+ <body class="auth">
+ 
+@@ -87,7 +87,7 @@
+     forceBox.classList.add("hidden");
+     let payload;
+     try {
+-      const response = await fetch("/api/setup", {
++      const response = await fetch("api/setup", {
+         method: "POST",
+         headers: { "Content-Type": "application/json" },
+         body: JSON.stringify(body)
+@@ -101,10 +101,10 @@
+       const check = payload.ha_check;
+       if (check && !check.ok) {
+         say("Compte créé. Connexion HA non validée : " + check.message, false);
+-        setTimeout(() => { location.href = "/"; }, 1800);
++        setTimeout(() => { location.href = "./"; }, 1800);
+       } else {
+         say(check ? "Compte créé. " + check.message : "Compte créé.", false);
+-        location.href = "/";
++        location.href = "./";
+       }
+       return;
+     }

@@ -1,0 +1,29 @@
+services:
+  flow-studio:
+    build: .
+    container_name: automation-flow-studio
+    restart: unless-stopped
+    ports:
+      - "${AFS_PORT:-8099}:8099"
+    environment:
+      AFS_DEPLOY_MODE: "${AFS_DEPLOY_MODE:-file}"   # api = réservé à l'add-on HA
+      AFS_SYNTAX: "${AFS_SYNTAX:-modern}"
+      AFS_HEAD_CONDITIONS: "${AFS_HEAD_CONDITIONS:-false}"
+      AFS_DATA_DIR: "/data"
+      AFS_PORT: "8099"
+      AFS_LOG_LEVEL: "${AFS_LOG_LEVEL:-info}"
+      # mode « fichier » : le YAML est écrit dans /config (voir le montage plus bas)
+      AFS_OUTPUT_DIR: "/config"
+      AFS_OUTPUT_FILE: "${AFS_OUTPUT_FILE:-automations_flow_studio.yaml}"
+      AFS_AUTO_RELOAD: "${AFS_AUTO_RELOAD:-true}"
+      # authentification : active dès que les deux variables sont non vides
+      AFS_AUTH_USER: "${AFS_AUTH_USER:-}"
+      AFS_AUTH_PASSWORD: "${AFS_AUTH_PASSWORD:-}"
+      # HA distant (mode api uniquement)
+      AFS_HA_URL: "${AFS_HA_URL:-}"
+      AFS_HA_TOKEN: "${AFS_HA_TOKEN:-}"
+    volumes:
+      - ./data:/data
+      # Dossier de l'hôte qui reçoit le YAML (AFS_OUTPUT_DIR_HOST dans .env).
+      # Par défaut ./config : le YAML survit aux rebuilds du conteneur.
+      - ${AFS_OUTPUT_DIR_HOST:-./config}:/config

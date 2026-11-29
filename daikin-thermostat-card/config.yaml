@@ -1,0 +1,19 @@
+name: Daikin Thermostat Card
+version: "1.0.0"
+slug: daikin_thermostat_card
+description: Installe la carte Lovelace « Better Daikin Thermostat » (cadran circulaire + boutons de mode pour climate.*) dans /config/www et enregistre la ressource Lovelace
+url: https://github.com/noboonone/plannings-ha/tree/main/daikin-thermostat-card
+arch:
+  - amd64
+  - aarch64
+startup: once
+boot: manual
+init: false
+map:
+  - type: homeassistant_config
+    read_only: false
+homeassistant_api: true
+options:
+  resource_url: /local/better-daikin-thermostat.js
+schema:
+  resource_url: str

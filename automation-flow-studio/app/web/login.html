@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flow Studio — connexion</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="auth">
+
+<div class="auth-wrap">
+  <div class="auth-card">
+    <div class="auth-brand"><span class="logo">🧩</span> <span>Flow Studio</span></div>
+    <h1>Connexion</h1>
+
+    <form id="login-form" autocomplete="on">
+      <label>Identifiant
+        <input id="user" name="user" type="text" autocomplete="username" required autofocus>
+      </label>
+      <label>Mot de passe
+        <input id="password" name="password" type="password" autocomplete="current-password" required>
+      </label>
+      <div class="auth-actions">
+        <button type="submit" class="btn primary" id="login-submit">Se connecter</button>
+      </div>
+    </form>
+
+    <p id="auth-status" class="auth-status"></p>
+  </div>
+</div>
+
+<script>
+(function () {
+  const form = document.getElementById("login-form");
+  const status = document.getElementById("auth-status");
+  const params = new URLSearchParams(location.search);
+  const next = params.get("next") || "";
+
+  function say(message, isError) {
+    status.textContent = message || "";
+    status.classList.toggle("error", !!isError);
+  }
+
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    say("Connexion…", false);
+    let payload;
+    try {
+      const response = await fetch("api/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          user: document.getElementById("user").value,
+          password: document.getElementById("password").value
+        })
+      });
+      payload = await response.json();
+    } catch (error) {
+      say("Erreur réseau : " + error.message, true);
+      return;
+    }
+    if (payload.ok) {
+      location.href = payload.next || next || "./";
+      return;
+    }
+    say(payload.error || "Connexion refusée.", true);
+  });
+})();
+</script>
+</body>
+</html>

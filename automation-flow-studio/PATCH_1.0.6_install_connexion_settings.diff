@@ -1,0 +1,1228 @@
+--- a/app/settings.py
++++ b/app/settings.py
+@@ -0,0 +1,208 @@
++"""Réglages persistants (compte + connexion Home Assistant).
++
++Stockés dans ``<AFS_DATA_DIR>/settings.json`` (droits 600, donc l'équivalent
++du .env en niveau de protection, mais modifiable depuis l'interface).
++
++Priorité : les variables d'environnement (AFS_AUTH_USER / AFS_AUTH_PASSWORD,
++AFS_HA_URL / AFS_HA_TOKEN, SUPERVISOR_TOKEN) gardent la main si elles sont
++posées — un déploiement existant ne change pas de comportement. Sinon les
++valeurs viennent de settings.json.
++
++Aucune valeur secrète n'est jamais renvoyée par l'API : le jeton HA n'est
++exposé qu'en « posé / non posé », le mot de passe seulement haché.
++"""
++from __future__ import annotations
++
++import hashlib
++import hmac
++import json
++import logging
++import os
++import secrets
++from pathlib import Path
++
++from . import storage
++
++PBKDF2_ROUNDS = 200_000
++FILENAME = "settings.json"
++
++
++def _settings_path() -> Path:
++    override = (os.environ.get("AFS_SETTINGS_FILE") or "").strip()
++    if override:
++        return Path(override)
++    return Path(storage.DATA_DIR) / FILENAME
++
++
++SETTINGS_FILE = _settings_path()
++
++
++# --------------------------------------------------------------------------
++# lecture / écriture
++# --------------------------------------------------------------------------
++def read() -> dict:
++    if not SETTINGS_FILE.exists():
++        return {}
++    try:
++        data = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
++    except Exception as exc:  # fichier corrompu : on repart à vide
++        logging.warning("settings.json illisible (%s)", exc)
++        return {}
++    return data if isinstance(data, dict) else {}
++
++
++def write(data: dict) -> None:
++    """Écriture atomique en 600 : jamais de fichier intermédiaire lisible."""
++    data = dict(data or {})
++    SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
++    tmp = SETTINGS_FILE.with_name(SETTINGS_FILE.name + ".tmp")
++    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
++    os.chmod(tmp, 0o600)
++    tmp.replace(SETTINGS_FILE)
++
++
++def update(**values) -> dict:
++    data = read()
++    for key, value in values.items():
++        data[key] = value
++    write(data)
++    return data
++
++
++# --------------------------------------------------------------------------
++# mot de passe
++# --------------------------------------------------------------------------
++def hash_password(password: str) -> str:
++    salt = secrets.token_hex(16)
++    digest = hashlib.pbkdf2_hmac(
++        "sha256", str(password).encode("utf-8"), bytes.fromhex(salt), PBKDF2_ROUNDS
++    )
++    return f"pbkdf2_sha256${PBKDF2_ROUNDS}${salt}${digest.hex()}"
++
++
++def verify_password(password: str, encoded: str) -> bool:
++    try:
++        scheme, rounds, salt, expected = str(encoded).split("$", 3)
++        if scheme != "pbkdf2_sha256":
++            return False
++        digest = hashlib.pbkdf2_hmac(
++            "sha256", str(password).encode("utf-8"), bytes.fromhex(salt), int(rounds)
++        )
++    except Exception:
++        return False
++    return hmac.compare_digest(digest.hex(), expected)
++
++
++# --------------------------------------------------------------------------
++# compte (identifiant + mot de passe)
++# --------------------------------------------------------------------------
++def env_credentials():
++    return (
++        (os.environ.get("AFS_AUTH_USER") or "").strip(),
++        os.environ.get("AFS_AUTH_PASSWORD") or "",
++    )
++
++
++def account():
++    """(identifiant, source, vérificateur|None) — env prioritaire."""
++    env_user, env_password = env_credentials()
++    if env_user and env_password:
++        return env_user, "env", ("plain", env_password)
++    data = read()
++    stored_user = str(data.get("auth_user") or "").strip()
++    stored_hash = str(data.get("auth_password_hash") or "")
++    if stored_user and stored_hash:
++        return stored_user, FILENAME, ("hash", stored_hash)
++    return "", "none", None
++
++
++def configured() -> bool:
++    return bool(account()[0])
++
++
++def managed_by_env() -> bool:
++    env_user, env_password = env_credentials()
++    return bool(env_user and env_password)
++
++
++def check_credentials(user, password) -> bool:
++    name, _source, verifier = account()
++    if not name or verifier is None:
++        return False
++    if not hmac.compare_digest(str(user or ""), name):
++        return False
++    kind, value = verifier
++    if kind == "plain":
++        return hmac.compare_digest(str(password or ""), value)
++    return verify_password(str(password or ""), value)
++
++
++def set_account(user, password) -> None:
++    update(auth_user=str(user).strip(), auth_password_hash=hash_password(password))
++
++
++# --------------------------------------------------------------------------
++# connexion Home Assistant
++# --------------------------------------------------------------------------
++def env_ha():
++    url = (os.environ.get("AFS_HA_URL") or "").strip()
++    token = (
++        os.environ.get("SUPERVISOR_TOKEN")
++        or os.environ.get("HASSIO_TOKEN")
++        or os.environ.get("AFS_HA_TOKEN")
++        or ""
++    ).strip()
++    return url, token
++
++
++def ha_config():
++    """(url, token, sources) — env champ par champ, sinon settings.json."""
++    env_url, env_token = env_ha()
++    data = read()
++    stored_url = str(data.get("ha_url") or "").strip()
++    stored_token = str(data.get("ha_token") or "").strip()
++    url = env_url or stored_url
++    token = env_token or stored_token
++    sources = {
++        "url": "env" if env_url else ("settings.json" if stored_url else "none"),
++        "token": "env" if env_token else ("settings.json" if stored_token else "none"),
++    }
++    return url, token, sources
++
++
++def set_ha(url=None, token=None, replace_token=True) -> None:
++    data = read()
++    if url is not None:
++        data["ha_url"] = str(url).strip()
++    if replace_token and token is not None:
++        data["ha_token"] = str(token).strip()
++    write(data)
++
++
++# --------------------------------------------------------------------------
++# clé de signature des cookies de session
++# --------------------------------------------------------------------------
++def session_secret() -> str:
++    data = read()
++    secret = str(data.get("session_secret") or "")
++    if secret:
++        return secret
++    secret = secrets.token_hex(32)
++    update(session_secret=secret)
++    return secret
++
++
++def snapshot():
++    """Vue sans secret, pour l'API."""
++    user, source, _verifier = account()
++    url, token, sources = ha_config()
++    return {
++        "user": user,
++        "auth_source": source,
++        "auth_managed_by_env": managed_by_env(),
++        "ha_url": url,
++        "ha_token_set": bool(token),
++        "ha_sources": sources,
++        "settings_file": str(SETTINGS_FILE),
++        "configured": bool(user),
++    }
+--- a/app/main.py
++++ b/app/main.py
+@@ -1,24 +1,27 @@
+ """Automation Flow Studio — serveur Flask (add-on HA + conteneur Docker)."""
+ from __future__ import annotations
+ 
+-import hmac
+ import json
+ import logging
+ import os
+ import sys
++from datetime import timedelta
++from urllib.parse import quote
+ 
+ import yaml
+-from flask import Flask, jsonify, request, send_from_directory
++from flask import (Flask, jsonify, redirect, request, send_from_directory,
++                   session)
+ 
++from . import settings as app_settings
+ from . import storage
+ from .compiler import Compiler, FlowError, dump_yaml
+-from .ha import HomeAssistant
++from .ha import HomeAssistant, probe
+ from .parser import ParseError, yaml_to_flow
+ 
+ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ # web/ vit sous app/ (en conteneur : /app/app/main.py -> /app/app/web)
+ WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
+-VERSION = "1.0.5"
++VERSION = "1.0.6"
+ 
+ 
+ def load_options():
+@@ -50,35 +53,65 @@
+ )
+ 
+ app = Flask(__name__, static_folder=None)
++app.secret_key = app_settings.session_secret()
++app.config.update(
++    SESSION_COOKIE_NAME="afs_session",
++    SESSION_COOKIE_HTTPONLY=True,
++    SESSION_COOKIE_SAMESITE="Lax",
++    PERMANENT_SESSION_LIFETIME=timedelta(days=30),
++)
+ ha = HomeAssistant()
+ 
+-AUTH_USER = str(OPTIONS.get("auth_user") or "")
+-AUTH_PASSWORD = str(OPTIONS.get("auth_password") or "")
+-AUTH_ENABLED = bool(AUTH_USER and AUTH_PASSWORD)
++#: pages et points d'entrée accessibles sans être connecté
++OPEN_PATHS = {
++    "/api/health",
++    "/api/session",
++    "/api/setup",
++    "/api/login",
++    "/api/logout",
++    "/login",
++    "/setup",
++    "/style.css",
++    "/favicon.ico",
++}
++
++
++def _session_user():
++    return str(session.get("afs_user") or "")
+ 
+ 
+ @app.before_request
+ def _require_auth():
+-    """Protection HTTP Basic.
++    """Garde d'accès : installation puis page de connexion (cookie de session).
+ 
+-    Inactive tant que AFS_AUTH_USER et AFS_AUTH_PASSWORD ne sont pas posés
+-    (le mode boucle locale reste utilisable sans rien configurer). /api/health
+-    reste ouvert pour le watchdog et les sondes locales.
++    - aucun compte configuré → tout mène à l'écran d'installation ;
++    - compte configuré et pas de session → page de connexion pour les pages,
++      401 JSON pour /api/* (le JavaScript de l'éditeur redirige alors) ;
++    - /api/health reste ouvert (watchdog) et /style.css aussi (pages d'auth).
+     """
+-    if not AUTH_ENABLED:
+-        return None
+-    if request.path == "/api/health":
++    path = request.path
++    if path in OPEN_PATHS:
+         return None
+-    auth = request.authorization
+-    if auth and auth.username == AUTH_USER and hmac.compare_digest(
+-        auth.password or "", AUTH_PASSWORD
+-    ):
++
++    if not app_settings.configured():
++        if path.startswith("/api/"):
++            return jsonify({
++                "ok": False,
++                "error": "Installation requise : créez le compte sur /setup.",
++                "setup_required": True,
++            }), 401
++        return redirect("/setup")
++
++    if _session_user():
+         return None
+-    return (
+-        jsonify({"ok": False, "error": "Authentification requise"}),
+-        401,
+-        {"WWW-Authenticate": 'Basic realm="Automation Flow Studio"'},
+-    )
++
++    if path.startswith("/api/"):
++        return jsonify({
++            "ok": False,
++            "error": "Authentification requise.",
++            "login_required": True,
++        }), 401
++    return redirect("/login?next=" + quote(path, safe=""))
+ 
+ 
+ def fail(message, code=400, **extra):
+@@ -102,6 +135,214 @@
+ 
+ 
+ # --------------------------------------------------------------------------
++# Installation, connexion, réglages
++# --------------------------------------------------------------------------
++def _next_target(default="/"):
++    target = request.values.get("next") or default
++    if not target.startswith("/") or target.startswith("//"):
++        return default
++    return target
++
++
++@app.get("/setup")
++def setup_page():
++    """Écran d'installation : accessible seulement tant qu'aucun compte n'existe."""
++    if app_settings.configured():
++        return (
++            "<!doctype html><meta charset='utf-8'>"
++            "<title>Flow Studio</title>"
++            "<body style='font-family:sans-serif;padding:2rem'>"
++            "<h1>Installation déjà faite</h1>"
++            "<p>Un compte existe : l'écran d'installation est verrouillé. "
++            "Passez par la page de connexion.</p>"
++            "<p><a href='/login'>Se connecter</a></p>",
++            403,
++        )
++    return send_from_directory(WEB_DIR, "setup.html")
++
++
++@app.get("/login")
++def login_page():
++    if not app_settings.configured():
++        return redirect("/setup")
++    return send_from_directory(WEB_DIR, "login.html")
++
++
++@app.get("/api/session")
++def session_state():
++    configured = app_settings.configured()
++    return jsonify({
++        "ok": True,
++        "configured": configured,
++        "authenticated": configured and bool(_session_user()),
++        "user": _session_user(),
++        "setup_required": not configured,
++    })
++
++
++@app.post("/api/setup")
++def setup_submit():
++    """Crée le compte (une seule fois) et teste la connexion HA."""
++    if app_settings.configured():
++        return fail("Un compte existe déjà : l'écran d'installation est verrouillé.", 403)
++
++    body = request.get_json(silent=True) or {}
++    user = str(body.get("user") or "").strip()
++    password = str(body.get("password") or "")
++    confirm = str(body.get("password_confirm") or password)
++    ha_url = str(body.get("ha_url") or "").strip()
++    ha_token = str(body.get("ha_token") or "").strip()
++    force = bool(body.get("force"))
++
++    if len(user) < 3:
++        return fail("Identifiant trop court (3 caractères minimum).")
++    if len(password) < 8:
++        return fail("Mot de passe trop court (8 caractères minimum).")
++    if password != confirm:
++        return fail("Les deux mots de passe ne correspondent pas.")
++    if bool(ha_url) != bool(ha_token):
++        return fail("Renseignez l'URL ET le jeton Home Assistant, ou laissez les deux vides.")
++
++    ha_check = None
++    if ha_url and ha_token:
++        ok, message = probe(ha_url, ha_token)
++        ha_check = {"ok": ok, "message": message}
++        if not ok and not force:
++            return jsonify({
++                "ok": False,
++                "error": message,
++                "can_force": True,
++                "ha_check": ha_check,
++            })
++
++    app_settings.set_account(user, password)
++    if ha_url and ha_token:
++        app_settings.set_ha(ha_url, ha_token)
++    session.permanent = True
++    session["afs_user"] = user
++    logging.info("compte créé (%s) — connexion HA %s", user,
++                 "testée" if ha_check else "non configurée")
++    return jsonify({"ok": True, "user": user, "ha_check": ha_check})
++
++
++@app.post("/api/login")
++def login_submit():
++    body = request.get_json(silent=True) or {}
++    user = str(body.get("user") or "")
++    password = str(body.get("password") or "")
++    if not app_settings.configured():
++        return fail("Aucun compte configuré : passez par l'écran d'installation.", 403)
++    if not app_settings.check_credentials(user, password):
++        logging.warning("connexion refusée pour %r", user)
++        return fail("Identifiant ou mot de passe incorrect.", 401)
++    session.permanent = True
++    session["afs_user"] = user
++    return jsonify({"ok": True, "user": user, "next": _next_target()})
++
++
++@app.post("/api/logout")
++def logout():
++    session.clear()
++    return jsonify({"ok": True})
++
++
++@app.get("/api/settings")
++def settings_get():
++    data = app_settings.snapshot()
++    data["ok"] = True
++    data["env_locked"] = {
++        "auth": data["auth_managed_by_env"],
++        "ha_url": data["ha_sources"]["url"] == "env",
++        "ha_token": data["ha_sources"]["token"] == "env",
++    }
++    data["auth_mode"] = "session"
++    return jsonify(data)
++
++
++@app.post("/api/settings/test")
++def settings_test():
++    """Teste une connexion HA (valeurs fournies, sinon celles en vigueur)."""
++    body = request.get_json(silent=True) or {}
++    url = str(body.get("ha_url") or "").strip()
++    token = str(body.get("ha_token") or "").strip()
++    current_url, current_token, _sources = app_settings.ha_config()
++    ok, message = probe(url or current_url, token or current_token)
++    return jsonify({"ok": ok, "message": message})
++
++
++@app.post("/api/settings")
++def settings_update():
++    """Écran « Réglages » : compte, URL et jeton Home Assistant."""
++    body = request.get_json(silent=True) or {}
++    warnings = []
++
++    # --- compte ---------------------------------------------------------
++    current_user, _source, _verifier = app_settings.account()
++    new_user = str(body.get("user") or "").strip()
++    current_password = str(body.get("current_password") or "")
++    new_password = str(body.get("new_password") or "")
++    confirm = str(body.get("new_password_confirm") or new_password)
++    account_change = bool(new_password) or (new_user and new_user != current_user)
++
++    if account_change:
++        if app_settings.managed_by_env():
++            return fail("L'identifiant et le mot de passe viennent des variables "
++                        "d'environnement (AFS_AUTH_USER / AFS_AUTH_PASSWORD) : ils ne "
++                        "se modifient pas depuis l'interface.", 409)
++        if not app_settings.check_credentials(current_user, current_password):
++            return fail("Mot de passe actuel incorrect.", 403)
++        target_user = new_user or current_user
++        if len(target_user) < 3:
++            return fail("Identifiant trop court (3 caractères minimum).")
++        if new_password:
++            if len(new_password) < 8:
++                return fail("Nouveau mot de passe trop court (8 caractères minimum).")
++            if new_password != confirm:
++                return fail("Les deux mots de passe ne correspondent pas.")
++            app_settings.set_account(target_user, new_password)
++        else:
++            app_settings.update(auth_user=target_user)
++        session["afs_user"] = target_user
++        logging.info("compte mis à jour (%s)", target_user)
++
++    # --- connexion Home Assistant --------------------------------------
++    ha_check = None
++    if body.get("ha_url") is not None or body.get("ha_token") is not None:
++        current_url, current_token, sources = app_settings.ha_config()
++        target_url = str(body.get("ha_url") or "").strip() or current_url
++        target_token = str(body.get("ha_token") or "").strip() or current_token
++        if not target_url or not target_token:
++            return fail("URL et jeton Home Assistant sont nécessaires tous les deux.")
++        ok, message = probe(target_url, target_token)
++        ha_check = {"ok": ok, "message": message}
++        if not ok and not bool(body.get("force")):
++            return jsonify({
++                "ok": False,
++                "error": message,
++                "can_force": True,
++                "ha_check": ha_check,
++            })
++        app_settings.set_ha(target_url, target_token)
++        if sources["url"] == "env" or sources["token"] == "env":
++            warnings.append("La connexion Home Assistant est pilotée par "
++                            "l'environnement (AFS_HA_URL / AFS_HA_TOKEN) : les "
++                            "valeurs enregistrées ici ne sont pas utilisées tant "
++                            "que ces variables existent.")
++        logging.info("connexion HA mise à jour (%s)", "testée" if ha_check else "non testée")
++
++    payload = app_settings.snapshot()
++    payload["ok"] = True
++    payload["warnings"] = warnings
++    payload["ha_check"] = ha_check
++    payload["env_locked"] = {
++        "auth": payload["auth_managed_by_env"],
++        "ha_url": payload["ha_sources"]["url"] == "env",
++        "ha_token": payload["ha_sources"]["token"] == "env",
++    }
++    return jsonify(payload)
++
++
++# --------------------------------------------------------------------------
+ # API
+ # --------------------------------------------------------------------------
+ @app.get("/api/health")
+@@ -115,7 +356,10 @@
+         "ok": True,
+         "version": VERSION,
+         "options": {k: v for k, v in OPTIONS.items() if k != "auth_password"},
+-        "auth_required": AUTH_ENABLED,
++        "auth_required": app_settings.configured(),
++        "auth_mode": "session",
++        "user": _session_user(),
++        "setup_required": not app_settings.configured(),
+         "ha_available": ha.available,
+         "data_dir": str(storage.DATA_DIR),
+     })
+@@ -159,8 +403,8 @@
+ @app.get("/api/ha/automations")
+ def ha_automations():
+     if not ha.available:
+-        return fail("API Home Assistant indisponible : renseignez AFS_HA_TOKEN "
+-                    "(ou SUPERVISOR_TOKEN).", 502)
++        return fail("API Home Assistant indisponible : renseignez l'URL et le "
++                    "jeton dans « Réglages » (ou AFS_HA_TOKEN).", 502)
+     try:
+         items = ha.automations()
+     except Exception as exc:
+@@ -171,8 +415,8 @@
+ @app.get("/api/ha/automations/<automation_id>")
+ def ha_automation_get(automation_id):
+     if not ha.available:
+-        return fail("API Home Assistant indisponible : renseignez AFS_HA_TOKEN "
+-                    "(ou SUPERVISOR_TOKEN).", 502)
++        return fail("API Home Assistant indisponible : renseignez l'URL et le "
++                    "jeton dans « Réglages » (ou AFS_HA_TOKEN).", 502)
+     try:
+         config = ha.automation_config(automation_id)
+     except Exception as exc:
+@@ -316,8 +560,9 @@
+ 
+     if mode == "api":
+         if not ha.available:
+-            return fail("Mode API impossible : jeton Supervisor indisponible. "
+-                        "Basculez en mode « fichier ».")
++            return fail("Mode API impossible : aucun jeton Home Assistant. "
++                        "Renseignez l'URL et le jeton dans « Réglages », "
++                        "ou basculez en mode « fichier ».")
+         try:
+             ha.save_automation(automation["id"], automation)
+             if options.get("auto_reload"):
+--- a/app/ha.py
++++ b/app/ha.py
+@@ -1,37 +1,46 @@
+-"""Client minimal pour l'API Home Assistant (proxy Supervisor)."""
++"""Client minimal pour l'API Home Assistant (proxy Supervisor).
++
++Les paramètres de connexion ne sont plus figés au démarrage : ils sont relus
++à chaque requête (environnement d'abord, puis ``settings.json``), pour que
++l'écran « Réglages » prenne effet sans redémarrer le conteneur.
++"""
+ from __future__ import annotations
+ 
+-import os
+ from concurrent.futures import ThreadPoolExecutor
+ 
+ import requests
+ 
++from . import settings
++
++DEFAULT_URL = "http://supervisor/core/api"
++
+ 
+ class HomeAssistant:
+     """N'expose jamais le jeton : il reste côté serveur."""
+ 
+-    def __init__(self):
+-        self.base = os.environ.get("AFS_HA_URL", "http://supervisor/core/api")
+-        self._token = (
+-            os.environ.get("SUPERVISOR_TOKEN")
+-            or os.environ.get("HASSIO_TOKEN")
+-            or os.environ.get("AFS_HA_TOKEN")
+-            or ""
+-        )
++    @property
++    def base(self):
++        url, _token, _sources = settings.ha_config()
++        return url or DEFAULT_URL
++
++    @property
++    def token(self):
++        _url, token, _sources = settings.ha_config()
++        return token
+ 
+     @property
+     def available(self):
+-        return bool(self._token)
++        return bool(self.token)
+ 
+     def _request(self, method, path, timeout=25, **kwargs):
+         if not self.available:
+             raise RuntimeError(
+-                "API Home Assistant indisponible : SUPERVISOR_TOKEN absent."
++                "API Home Assistant indisponible : aucun jeton configuré."
+             )
+         response = requests.request(
+             method,
+             f"{self.base}{path}",
+-            headers={"Authorization": f"Bearer {self._token}"},
++            headers={"Authorization": f"Bearer {self.token}"},
+             timeout=timeout,
+             **kwargs,
+         )
+@@ -120,3 +129,44 @@
+ 
+     def reload_automations(self):
+         return self._request("POST", "/services/automation/reload", json={})
++
++
++def probe(url, token, timeout=8):
++    """Teste une connexion HA sans rien écrire.
++
++    Renvoie ``(ok, message)``. Les deux pièges connus sont nommés :
++    URL sans le ``/api`` final (405/404) et jeton refusé (401).
++    """
++    url = str(url or "").strip().rstrip("/")
++    token = str(token or "").strip()
++    if not url:
++        return False, "URL Home Assistant manquante."
++    if not token:
++        return False, "Jeton d'accès longue durée manquant."
++    hint = "" if url.endswith("/api") else (
++        " L'URL doit se terminer par /api (ex. http://homeassistant.local:8123/api)."
++    )
++    try:
++        response = requests.get(
++            f"{url}/states",
++            headers={"Authorization": f"Bearer {token}"},
++            timeout=timeout,
++        )
++    except requests.RequestException as exc:
++        return False, f"Connexion impossible : {exc}.{hint}"
++    if response.status_code == 401:
++        return False, "Jeton refusé (401) : vérifiez la valeur du jeton."
++    if response.status_code in (404, 405):
++        return False, (
++            f"Réponse {response.status_code} : l'URL ne pointe pas sur l'API "
++            f"Home Assistant.{hint}"
++        )
++    if response.status_code >= 400:
++        return False, f"Home Assistant a répondu {response.status_code}."
++    try:
++        states = response.json()
++    except ValueError:
++        return False, f"Réponse non JSON : l'URL n'est pas une API Home Assistant.{hint}"
++    if not isinstance(states, list):
++        return False, "Réponse inattendue : une liste d'entités était attendue."
++    return True, f"Connexion réussie : {len(states)} entités lues."
+--- a/app/web/setup.html
++++ b/app/web/setup.html
+@@ -0,0 +1,123 @@
++<!doctype html>
++<html lang="fr">
++<head>
++<meta charset="utf-8">
++<meta name="viewport" content="width=device-width, initial-scale=1">
++<title>Flow Studio — installation</title>
++<link rel="stylesheet" href="/style.css">
++</head>
++<body class="auth">
++
++<div class="auth-wrap">
++  <div class="auth-card">
++    <div class="auth-brand"><span class="logo">🧩</span> <span>Flow Studio</span></div>
++    <h1>Première configuration</h1>
++    <p class="auth-intro">
++      Créez le compte qui protège l'interface, puis renseignez la connexion
++      Home Assistant. Tout est enregistré côté serveur dans un fichier en
++      droits restreints (600) : rien ne transite par le navigateur au-delà de
++      ce formulaire, et le jeton n'est jamais réaffiché.
++    </p>
++
++    <form id="setup-form" autocomplete="off">
++      <fieldset>
++        <legend>Compte d'accès</legend>
++        <label>Identifiant
++          <input id="user" name="user" type="text" autocomplete="username" required minlength="3">
++        </label>
++        <label>Mot de passe <span class="hint">(8 caractères minimum)</span>
++          <input id="password" name="password" type="password" autocomplete="new-password" required minlength="8">
++        </label>
++        <label>Confirmation
++          <input id="password_confirm" name="password_confirm" type="password" autocomplete="new-password" required minlength="8">
++        </label>
++      </fieldset>
++
++      <fieldset>
++        <legend>Connexion Home Assistant</legend>
++        <label>URL de l'API
++          <input id="ha_url" name="ha_url" type="text" placeholder="http://homeassistant.local:8123/api">
++        </label>
++        <p class="hint">Doit se terminer par <code>/api</code> (ex. <code>http://192.0.2.10:8123/api</code>).</p>
++        <label>Jeton d'accès longue durée
++          <input id="ha_token" name="ha_token" type="password" autocomplete="off" placeholder="collez le jeton ici">
++        </label>
++        <p class="hint">
++          Profil HA → onglet Sécurité → « Jetons d'accès longue durée » → Créer un jeton.
++          Laissez les deux champs vides si vous voulez éditer sans connexion à Home Assistant.
++        </p>
++      </fieldset>
++
++      <div class="auth-actions">
++        <button type="submit" class="btn primary" id="setup-submit">Créer le compte et tester</button>
++      </div>
++    </form>
++
++    <p id="auth-status" class="auth-status"></p>
++    <div id="force-box" class="hidden">
++      <p class="auth-warn">Vous pouvez enregistrer malgré l'échec du test : l'éditeur fonctionnera
++        pour le schéma et le YAML, mais pas pour les échanges avec Home Assistant.</p>
++      <button type="button" class="btn" id="setup-force">Enregistrer quand même</button>
++    </div>
++  </div>
++</div>
++
++<script>
++(function () {
++  const form = document.getElementById("setup-form");
++  const status = document.getElementById("auth-status");
++  const forceBox = document.getElementById("force-box");
++
++  function say(message, isError) {
++    status.textContent = message || "";
++    status.classList.toggle("error", !!isError);
++    status.classList.toggle("ok", !isError && !!message);
++  }
++
++  async function submit(force) {
++    const body = {
++      user: document.getElementById("user").value,
++      password: document.getElementById("password").value,
++      password_confirm: document.getElementById("password_confirm").value,
++      ha_url: document.getElementById("ha_url").value,
++      ha_token: document.getElementById("ha_token").value,
++      force: !!force
++    };
++    say(force ? "Enregistrement…" : "Vérification…", false);
++    forceBox.classList.add("hidden");
++    let payload;
++    try {
++      const response = await fetch("/api/setup", {
++        method: "POST",
++        headers: { "Content-Type": "application/json" },
++        body: JSON.stringify(body)
++      });
++      payload = await response.json();
++    } catch (error) {
++      say("Erreur réseau : " + error.message, true);
++      return;
++    }
++    if (payload.ok) {
++      const check = payload.ha_check;
++      if (check && !check.ok) {
++        say("Compte créé. Connexion HA non validée : " + check.message, false);
++        setTimeout(() => { location.href = "/"; }, 1800);
++      } else {
++        say(check ? "Compte créé. " + check.message : "Compte créé.", false);
++        location.href = "/";
++      }
++      return;
++    }
++    say(payload.error || "Échec de l'installation.", true);
++    if (payload.can_force) forceBox.classList.remove("hidden");
++  }
++
++  form.addEventListener("submit", event => {
++    event.preventDefault();
++    submit(false);
++  });
++  document.getElementById("setup-force").addEventListener("click", () => submit(true));
++})();
++</script>
++</body>
++</html>
+--- a/app/web/login.html
++++ b/app/web/login.html
+@@ -0,0 +1,71 @@
++<!doctype html>
++<html lang="fr">
++<head>
++<meta charset="utf-8">
++<meta name="viewport" content="width=device-width, initial-scale=1">
++<title>Flow Studio — connexion</title>
++<link rel="stylesheet" href="/style.css">
++</head>
++<body class="auth">
++
++<div class="auth-wrap">
++  <div class="auth-card">
++    <div class="auth-brand"><span class="logo">🧩</span> <span>Flow Studio</span></div>
++    <h1>Connexion</h1>
++
++    <form id="login-form" autocomplete="on">
++      <label>Identifiant
++        <input id="user" name="user" type="text" autocomplete="username" required autofocus>
++      </label>
++      <label>Mot de passe
++        <input id="password" name="password" type="password" autocomplete="current-password" required>
++      </label>
++      <div class="auth-actions">
++        <button type="submit" class="btn primary" id="login-submit">Se connecter</button>
++      </div>
++    </form>
++
++    <p id="auth-status" class="auth-status"></p>
++  </div>
++</div>
++
++<script>
++(function () {
++  const form = document.getElementById("login-form");
++  const status = document.getElementById("auth-status");
++  const params = new URLSearchParams(location.search);
++  const next = params.get("next") || "/";
++
++  function say(message, isError) {
++    status.textContent = message || "";
++    status.classList.toggle("error", !!isError);
++  }
++
++  form.addEventListener("submit", async event => {
++    event.preventDefault();
++    say("Connexion…", false);
++    let payload;
++    try {
++      const response = await fetch("/api/login", {
++        method: "POST",
++        headers: { "Content-Type": "application/json" },
++        body: JSON.stringify({
++          user: document.getElementById("user").value,
++          password: document.getElementById("password").value
++        })
++      });
++      payload = await response.json();
++    } catch (error) {
++      say("Erreur réseau : " + error.message, true);
++      return;
++    }
++    if (payload.ok) {
++      location.href = payload.next || next;
++      return;
++    }
++    say(payload.error || "Connexion refusée.", true);
++  });
++})();
++</script>
++</body>
++</html>
+--- a/app/web/index.html
++++ b/app/web/index.html
+@@ -4,7 +4,7 @@
+ <meta charset="utf-8">
+ <meta name="viewport" content="width=device-width, initial-scale=1">
+ <title>Automation Flow Studio</title>
+-<link rel="stylesheet" href="style.css">
++<link rel="stylesheet" href="style.css?v=1.0.6">
+ </head>
+ <body>
+ 
+@@ -26,6 +26,8 @@
+     <button id="btn-import" class="btn">Importer</button>
+     <button id="btn-ha" class="btn" title="Lire les automatisations existantes dans Home Assistant">Charger depuis HA</button>
+     <button id="btn-deploy" class="btn primary">Déployer</button>
++    <button id="btn-settings" class="btn" title="Compte, connexion Home Assistant">⚙ Réglages</button>
++    <button id="btn-logout" class="btn" title="Fermer la session">Déconnexion</button>
+   </div>
+ </header>
+ 
+@@ -104,8 +106,8 @@
+   </div>
+ </div>
+ 
+-<script src="defs.js"></script>
+-<script src="graph.js"></script>
+-<script src="app.js"></script>
++<script src="defs.js?v=1.0.6"></script>
++<script src="graph.js?v=1.0.6"></script>
++<script src="app.js?v=1.0.6"></script>
+ </body>
+ </html>
+--- a/app/web/app.js
++++ b/app/web/app.js
+@@ -27,10 +27,18 @@
+   const text = await response.text();
+   let data = null;
+   try { data = text ? JSON.parse(text) : null; } catch (e) { data = { raw: text }; }
++  if (response.status === 401 && data && (data.login_required || data.setup_required)) {
++    location.href = data.setup_required ? "/setup" : "/login";
++    throw new Error("Session fermée : redirection vers la connexion.");
++  }
+   if (!response.ok) throw new Error((data && data.error) || text || response.statusText);
+   return data;
+ }
+ 
++async function safeConfig() {
++  try { return await api("api/config"); } catch (error) { return null; }
++}
++
+ let toastTimer = null;
+ function toast(message, isError) {
+   const el = document.getElementById("toast");
+@@ -496,6 +504,134 @@
+   } catch (error) { toast(error.message, true); }
+ }
+ 
++/* --------------------------------- réglages ------------------------------- */
++function settingsFormHtml(data) {
++  const env = data.env_locked || {};
++  const tokenBadge = data.ha_token_set
++    ? `<span class="hint">(un jeton est déjà enregistré — laisser vide pour le conserver)</span>`
++    : `<span class="hint">(aucun jeton enregistré)</span>`;
++  return `
++    <div class="settings-form">
++      <p class="muted">Réglages enregistrés dans <code>${esc(data.settings_file)}</code>
++        (droits 600). Les variables d'environnement gardent la priorité si elles sont posées.</p>
++
++      <h4>Compte d'accès</h4>
++      ${env.auth ? `<p class="muted">Identifiant et mot de passe sont pilotés par
++        l'environnement (AFS_AUTH_USER / AFS_AUTH_PASSWORD) : non modifiables ici.</p>` : ""}
++      <div class="row">
++        <label>Identifiant
++          <input id="set-user" type="text" value="${esc(data.user)}" ${env.auth ? "disabled" : ""}>
++        </label>
++      </div>
++      ${env.auth ? "" : `
++      <div class="row">
++        <label>Mot de passe actuel
++          <input id="set-current" type="password" autocomplete="current-password">
++        </label>
++        <label>Nouveau mot de passe
++          <input id="set-new" type="password" autocomplete="new-password" placeholder="inchangé">
++        </label>
++        <label>Confirmation
++          <input id="set-confirm" type="password" autocomplete="new-password">
++        </label>
++      </div>
++      <p class="muted">Le mot de passe actuel n'est demandé que pour renommer le compte
++        ou changer le mot de passe.</p>`}
++
++      <h4>Connexion Home Assistant</h4>
++      ${env.ha_url || env.ha_token ? `<p class="muted">URL et/ou jeton viennent de
++        l'environnement (AFS_HA_URL / AFS_HA_TOKEN) : ils restent prioritaires.</p>` : ""}
++      <label>URL de l'API <span class="hint">(doit finir par /api)</span>
++        <input id="set-ha-url" type="text" value="${esc(data.ha_url)}"
++               placeholder="http://homeassistant.local:8123/api">
++      </label>
++      <label>Jeton d'accès longue durée ${tokenBadge}
++        <input id="set-ha-token" type="password" autocomplete="off" placeholder="inchangé">
++      </label>
++      <div class="auth-actions">
++        <button type="button" class="btn" id="set-test">Tester la connexion</button>
++      </div>
++      <p id="set-status" class="auth-status"></p>
++    </div>`;
++}
++
++function settingsPayload() {
++  const payload = {
++    ha_url: document.getElementById("set-ha-url").value,
++    ha_token: document.getElementById("set-ha-token").value
++  };
++  const userField = document.getElementById("set-user");
++  const newField = document.getElementById("set-new");
++  if (userField && !userField.disabled) payload.user = userField.value;
++  if (newField) {
++    payload.current_password = document.getElementById("set-current").value;
++    payload.new_password = newField.value;
++    payload.new_password_confirm = document.getElementById("set-confirm").value;
++  }
++  return payload;
++}
++
++async function submitSettings(force) {
++  let payload;
++  try {
++    const body = settingsPayload();
++    body.force = !!force;
++    const response = await fetch(BASE + "api/settings", {
++      method: "POST",
++      headers: { "Content-Type": "application/json" },
++      body: JSON.stringify(body)
++    });
++    payload = await response.json();
++  } catch (error) { toast("Erreur réseau : " + error.message, true); return; }
++
++  if (!payload.ok) {
++    toast(payload.error || "Réglages non enregistrés.", true);
++    if (payload.can_force) {
++      openModal("Connexion Home Assistant", `
++        <p class="auth-warn">${esc(payload.error)}</p>
++        <p class="muted">Enregistrer quand même ? L'éditeur restera utilisable pour le schéma
++          et le YAML, mais sans échange avec Home Assistant.</p>`, () => submitSettings(true));
++    }
++    return;
++  }
++  const check = payload.ha_check;
++  (payload.warnings || []).forEach(w => toast(w, true));
++  toast(check ? "Réglages enregistrés. " + check.message : "Réglages enregistrés.");
++  State.haAvailable = !!payload.ha_token_set;
++  const cfg = await safeConfig();   // ha_available peut changer après réglage
++  if (cfg) State.haAvailable = !!cfg.ha_available;
++}
++
++async function openSettings() {
++  let data;
++  try { data = await api("api/settings"); } catch (error) { toast(error.message, true); return; }
++  openModal("Réglages", settingsFormHtml(data), () => submitSettings(false));
++  document.getElementById("set-test").onclick = async () => {
++    const status = document.getElementById("set-status");
++    status.className = "auth-status";
++    status.textContent = "Test en cours…";
++    try {
++      const result = await api("api/settings/test", {
++        method: "POST",
++        body: JSON.stringify({
++          ha_url: document.getElementById("set-ha-url").value,
++          ha_token: document.getElementById("set-ha-token").value
++        })
++      });
++      status.textContent = result.message;
++      status.className = "auth-status " + (result.ok ? "ok" : "error");
++    } catch (error) {
++      status.textContent = error.message;
++      status.className = "auth-status error";
++    }
++  };
++}
++
++async function logout() {
++  try { await api("api/logout", { method: "POST" }); } catch (error) { /* session déjà fermée */ }
++  location.href = "/login";
++}
++
+ /* ------------------------------- déploiement ------------------------------ */
+ function openModal(title, html, onOk) {
+   const modal = document.getElementById("modal");
+@@ -724,11 +860,13 @@
+   bindOptions();
+ 
+   try {
+-    const cfg = await api("api/config");
+-    State.options = cfg.options || {};
+-    State.haAvailable = !!cfg.ha_available;
+-    if (State.options.syntax) {
+-      document.getElementById("opt-syntax").value = State.options.syntax;
++    const cfg = await safeConfig();
++    if (cfg) {
++      State.options = cfg.options || {};
++      State.haAvailable = !!cfg.ha_available;
++      if (State.options.syntax) {
++        document.getElementById("opt-syntax").value = State.options.syntax;
++      }
+     }
+   } catch (e) { /* valeurs par défaut */ }
+ 
+@@ -780,6 +918,8 @@
+   document.getElementById("btn-import").onclick = importYaml;
+   document.getElementById("btn-ha").onclick = openHaPicker;
+   document.getElementById("btn-deploy").onclick = deploy;
++  document.getElementById("btn-settings").onclick = openSettings;
++  document.getElementById("btn-logout").onclick = logout;
+   document.getElementById("btn-recompile").onclick = () => {
+     State.yamlDirty = false; compileNow();
+   };
+--- a/app/web/style.css
++++ b/app/web/style.css
+@@ -241,3 +241,47 @@
+ .ha-item.orphan .ha-alias{color:#ffc98b}
+ .ha-item .ha-warn{flex-basis:100%;color:#ffb86b;font-size:11px}
+ .ha-err{color:#ff8b8b;font-size:13px}
++
++/* ---------------- installation / connexion / réglages ---------------- */
++body.auth{display:block;overflow:auto}
++.auth-wrap{
++  min-height:100%;display:flex;align-items:flex-start;justify-content:center;
++  padding:6vh 16px 48px;
++}
++.auth-card{
++  width:min(520px,96vw);background:var(--bg2);border:1px solid var(--line);
++  border-radius:14px;padding:22px 22px 18px;
++}
++.auth-brand{display:flex;align-items:center;gap:8px;color:var(--fg2);font-weight:600}
++.auth-card h1{margin:10px 0 6px;font-size:20px}
++.auth-intro{color:var(--fg2);font-size:13px;margin:0 0 14px}
++.auth-card fieldset{
++  border:1px solid var(--line);border-radius:10px;padding:12px;margin:0 0 14px;
++}
++.auth-card legend{padding:0 6px;color:var(--fg2);font-size:12px;text-transform:uppercase;letter-spacing:.04em}
++.auth-card label{display:block;margin:8px 0 0;font-size:13px;color:var(--fg2)}
++.auth-card input[type=text],.auth-card input[type=password]{
++  display:block;width:100%;margin-top:4px;padding:9px 10px;border-radius:8px;
++  background:#0b0e12;border:1px solid var(--line);color:var(--fg);outline:none;
++}
++.auth-card input:focus{border-color:var(--acc)}
++.auth-card .hint{color:var(--fg2);font-size:11px}
++.auth-card .hint code{background:var(--bg3);padding:1px 4px;border-radius:4px}
++.auth-actions{display:flex;gap:8px;margin-top:14px}
++.auth-status{min-height:18px;margin:12px 0 0;font-size:13px;color:var(--fg2);white-space:pre-wrap}
++.auth-status.error{color:#ff8b8b}
++.auth-status.ok{color:#7ee787}
++.auth-warn{color:#ffb86b;font-size:12px;margin:0 0 10px}
++.muted{color:var(--fg2);font-size:12px}
++.settings-table{width:100%;border-collapse:collapse;font-size:13px;margin-bottom:6px}
++.settings-table td{padding:3px 0;vertical-align:top}
++.settings-table td:first-child{color:var(--fg2);width:38%;padding-right:10px}
++.settings-form label{display:block;margin:10px 0 0;font-size:13px;color:var(--fg2)}
++.settings-form input[type=text],.settings-form input[type=password]{
++  display:block;width:100%;margin-top:4px;padding:9px 10px;border-radius:8px;
++  background:#0b0e12;border:1px solid var(--line);color:var(--fg);outline:none;
++}
++.settings-form input:focus{border-color:var(--acc)}
++.settings-form .row{display:flex;gap:12px}
++.settings-form .row>label{flex:1 1 0}
++.settings-form h4{margin:14px 0 0;font-size:13px;color:var(--fg)}
+--- a/config.yaml
++++ b/config.yaml
+@@ -1,5 +1,5 @@
+ name: "Automation Flow Studio"
+-version: "1.0.5"
++version: "1.0.6"
+ slug: "automation_flow_studio"
+ description: "Schématisez, éditez (schéma / visuel / YAML) et déployez vos automatisations Home Assistant"
+ url: "https://github.com/noboonone/automation-flow-studio"
+--- a/env.example
++++ b/env.example
+@@ -24,7 +24,11 @@
+ # AFS_HA_TOKEN=<jeton longue durée HA>
+ 
+ # --- Protection par identifiant + mot de passe ---
+-# Active l'authentification HTTP Basic dès que les DEUX sont non vides.
+-# /api/health reste ouvert (watchdog). Laissez vide en boucle locale seule.
++# Facultatif depuis 1.0.6 : au premier démarrage, l'application affiche un
++# écran d'installation (compte + connexion HA) et écrit les réglages dans
++# <AFS_DATA_DIR>/settings.json (droits 600). Définir les DEUX variables
++# ci-dessous reste possible — elles gardent alors la priorité et l'écran
++# d'installation est verrouillé ; l'accès passe par la page de connexion
++# (cookie de session). /api/health reste ouvert (watchdog).
+ # AFS_AUTH_USER=<votre identifiant>
+ # AFS_AUTH_PASSWORD=<mot de passe>
+--- a/README.md
++++ b/README.md
+@@ -17,6 +17,24 @@
+ En add-on, l'accès à Home Assistant passe par le jeton du Supervisor : rien à
+ configurer, l'interface est servie par l'ingress (pas de port à ouvrir).
+ 
++### Première connexion
++
++Au premier démarrage, si aucun compte n'existe, l'application affiche un
++**écran d'installation** : création de l'identifiant et du mot de passe, puis
++URL de l'API Home Assistant (`…:8123/api`) et jeton d'accès longue durée, avec
++un **test de connexion** au moment de l'enregistrement (message explicite si
++l'URL n'a pas le `/api` final). L'écran se verrouille ensuite : dès qu'un
++compte existe, `/setup` répond 403 et l'accès passe par la **page de connexion**
++(cookie de session HttpOnly, 30 jours).
++
++Tout est enregistré dans `<AFS_DATA_DIR>/settings.json` (droits 600) — donc
++dans le volume `/data`, qui survit à une reconstruction de l'image. Les
++variables d'environnement `AFS_AUTH_*` / `AFS_HA_*` gardent la priorité si
++elles sont posées ; le bouton **⚙ Réglages** de la barre du haut permet de
++changer l'URL HA, le jeton, l'identifiant ou le mot de passe sans toucher au
++serveur. Le jeton n'est jamais renvoyé par l'API (seulement « posé / non posé »)
++et le mot de passe est stocké haché (PBKDF2-SHA256, 200 000 itérations).
++
+ ### B. Dépôt GitHub
+ 
+ 1. Poussez le contenu du dossier (avec `repository.yaml` à la racine) sur un dépôt.
+@@ -49,8 +67,9 @@
+ | `AFS_OUTPUT_DIR` | `/config` | dossier de sortie (dans le conteneur) |
+ | `AFS_OUTPUT_DIR_HOST` | `./config` | dossier de l'hôte monté sur `/config` (compose/install.sh) |
+ | `AFS_AUTO_RELOAD` | `true` | recharge les automatisations après écriture |
+-| `AFS_AUTH_USER` / `AFS_AUTH_PASSWORD` | vide | active l'authentification HTTP Basic si les deux sont posés |
+-| `AFS_HA_URL` / `AFS_HA_TOKEN` | vide | HA distant en mode `api` (le jeton reste côté serveur) |
++| `AFS_AUTH_USER` / `AFS_AUTH_PASSWORD` | vide | identifiant + mot de passe, **prioritaires** sur `settings.json` (sinon le compte se crée sur l'écran d'installation) |
++| `AFS_HA_URL` / `AFS_HA_TOKEN` | vide | HA distant, **prioritaires** sur `settings.json` (le jeton reste côté serveur) |
++| `AFS_SETTINGS_FILE` | `<AFS_DATA_DIR>/settings.json` | emplacement du fichier de réglages (tests) |
+ 
+ ## Mise à jour
+ 

@@ -1,0 +1,56 @@
+--- a/app/web/graph.js
++++ b/app/web/graph.js
+@@ -39,6 +39,13 @@
+       this.renderAll();
+     }
+ 
++    /* L'appelant remplace le tableau (filter/…) : resynchroniser la référence,
++       sinon refreshEdges() redessine l'ancien tableau et la liaison reste à l'écran. */
++    setEdges(edges) {
++      this.edges = edges;
++      this.refreshEdges();
++    }
++
+     renderAll() {
+       this.world.querySelectorAll(".gnode").forEach(el => el.remove());
+       this.svg.innerHTML = "";
+--- a/app/web/app.js
++++ b/app/web/app.js
+@@ -625,7 +625,7 @@
+     },
+     onEdgeDelete: id => {
+       State.flow.edges = State.flow.edges.filter(e => e.id !== id);
+-      State.graph.refreshEdges();
++      State.graph.setEdges(State.flow.edges);
+       renderVisual();
+       compileNow();
+     },
+@@ -636,7 +636,7 @@
+       State.flow.edges.push({
+         id: newEdgeId(), from: fromId, from_port: fromPort, to: toId
+       });
+-      State.graph.refreshEdges();
++      State.graph.setEdges(State.flow.edges);
+       renderVisual();
+       compileNow();
+     },
+--- a/app/main.py
++++ b/app/main.py
+@@ -17,7 +17,7 @@
+ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ # web/ vit sous app/ (en conteneur : /app/app/main.py -> /app/app/web)
+ WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
+-VERSION = "1.0.1"
++VERSION = "1.0.2"
+ 
+ 
+ def load_options():
+--- a/config.yaml
++++ b/config.yaml
+@@ -1,5 +1,5 @@
+ name: "Automation Flow Studio"
+-version: "1.0.1"
++version: "1.0.2"
+ slug: "automation_flow_studio"
+ description: "Schématisez, éditez (schéma / visuel / YAML) et déployez vos automatisations Home Assistant"
+ url: "https://github.com/VOTRE_COMPTE/automation-flow-studio"

@@ -1,0 +1,189 @@
+--- a/app/main.py
++++ b/app/main.py
+@@ -17,7 +17,7 @@
+ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ # web/ vit sous app/ (en conteneur : /app/app/main.py -> /app/app/web)
+ WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
+-VERSION = "1.0.2"
++VERSION = "1.0.3"
+ 
+ 
+ def load_options():
+--- a/app/web/graph.js
++++ b/app/web/graph.js
+@@ -19,6 +19,16 @@
+       this.hooks = hooks || {};
+       this.world = root.querySelector("#world");
+       this.svg = root.querySelector("#edges");
++      /* Couche haute : elle ne contient que les croix de suppression, pour
++         qu'elles restent au-dessus des nœuds (donc cliquables). */
++      this.handles = root.querySelector("#edge-handles");
++      if (!this.handles) {
++        this.handles = document.createElementNS(NS, "svg");
++        this.handles.id = "edge-handles";
++        this.handles.setAttribute("width", "12000");
++        this.handles.setAttribute("height", "9000");
++        this.world.appendChild(this.handles);
++      }
+       this.nodes = [];
+       this.edges = [];
+       this.els = new Map();
+@@ -49,6 +59,7 @@
+     renderAll() {
+       this.world.querySelectorAll(".gnode").forEach(el => el.remove());
+       this.svg.innerHTML = "";
++      this.handles.innerHTML = "";
+       this.els.clear();
+       this.edgeEls.clear();
+       this.nodes.forEach(node => this.world.appendChild(this.buildNode(node)));
+@@ -118,37 +129,62 @@
+ 
+     refreshEdges() {
+       this.svg.innerHTML = "";
++      this.handles.innerHTML = "";
+       this.edgeEls.clear();
+       this.edges.forEach(edge => {
+         const a = this.portCenter(edge.from, edge.from_port || "out", "out");
+         const b = this.portCenter(edge.to, "in", "in");
++        const d = bezier(a.x, a.y, b.x, b.y);
++
++        /* --- couche basse (#edges) : la liaison --- */
+         const g = document.createElementNS(NS, "g");
+         g.setAttribute("class", "edge");
+         g.dataset.id = edge.id;
+ 
+         const hit = document.createElementNS(NS, "path");
+         hit.setAttribute("class", "edge-hit");
+-        hit.setAttribute("d", bezier(a.x, a.y, b.x, b.y));
++        hit.setAttribute("d", d);
+ 
+         const line = document.createElementNS(NS, "path");
+         line.setAttribute("class", "edge-line");
+-        line.setAttribute("d", bezier(a.x, a.y, b.x, b.y));
+-
+-        const del = document.createElementNS(NS, "g");
+-        del.setAttribute("class", "edge-del");
+-        const circle = document.createElementNS(NS, "circle");
+-        const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+-        circle.setAttribute("cx", mx); circle.setAttribute("cy", my); circle.setAttribute("r", 9);
+-        const txt = document.createElementNS(NS, "text");
+-        txt.setAttribute("x", mx); txt.setAttribute("y", my); txt.textContent = "✕";
+-        del.appendChild(circle); del.appendChild(txt);
++        line.setAttribute("d", d);
+ 
+-        g.appendChild(hit); g.appendChild(line); g.appendChild(del);
++        g.appendChild(hit); g.appendChild(line);
+         this.svg.appendChild(g);
+         this.edgeEls.set(edge.id, g);
++
++        /* --- couche haute (#edge-handles) : la croix --- */
++        const del = this.buildEdgeHandle(edge, a, b);
++        g.addEventListener("mouseenter", () => del.classList.add("hot"));
++        g.addEventListener("mouseleave", () => del.classList.remove("hot"));
+       });
+     }
+ 
++    /* Croix « supprimer la liaison », rendue dans #edge-handles : au-dessus des
++       nœuds, elle reste cliquable même si un nœud recouvre son emplacement.
++       L'id de la liaison est porté par le groupe lui-même (plus de parent
++       commun avec la ligne dans la couche basse). */
++    buildEdgeHandle(edge, a, b) {
++      const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
++      const del = document.createElementNS(NS, "g");
++      del.setAttribute("class", "edge-del");
++      del.dataset.id = edge.id;
++
++      const hit = document.createElementNS(NS, "circle");
++      hit.setAttribute("class", "edge-del-hit");
++      hit.setAttribute("cx", mx); hit.setAttribute("cy", my); hit.setAttribute("r", 13);
++
++      const circle = document.createElementNS(NS, "circle");
++      circle.setAttribute("cx", mx); circle.setAttribute("cy", my); circle.setAttribute("r", 9);
++
++      const txt = document.createElementNS(NS, "text");
++      txt.setAttribute("x", mx); txt.setAttribute("y", my); txt.textContent = "✕";
++
++      del.appendChild(hit); del.appendChild(circle); del.appendChild(txt);
++      this.handles.appendChild(del);
++      return del;
++    }
++
+     /* ---------------------------------------------------------------- */
+     applyTransform() {
+       this.world.style.transform =
+@@ -203,6 +239,12 @@
+       const root = this.root;
+ 
+       root.addEventListener("mousedown", event => {
++        /* La croix vit désormais dans une autre couche : sans ce test, le clic
++           passerait pour un clic dans le vide (désélection + début de pan). */
++        if (event.target.closest(".edge-del")) {
++          event.stopPropagation();
++          return;
++        }
+         const port = event.target.closest(".port");
+         if (port) {
+           event.preventDefault();
+@@ -239,10 +281,10 @@
+ 
+       root.addEventListener("click", event => {
+         const del = event.target.closest(".edge-del");
+-        if (del) {
+-          const id = del.closest(".edge").dataset.id;
+-          if (this.hooks.onEdgeDelete) this.hooks.onEdgeDelete(id);
+-        }
++        if (!del) return;
++        const host = del.closest(".edge");
++        const id = del.dataset.id || (host ? host.dataset.id : "");
++        if (id && this.hooks.onEdgeDelete) this.hooks.onEdgeDelete(id);
+       });
+     }
+ 
+--- a/app/web/index.html
++++ b/app/web/index.html
+@@ -36,6 +36,8 @@
+     <div class="graph" id="graph">
+       <div class="graph-world" id="world">
+         <svg id="edges" width="12000" height="9000"></svg>
++        <!-- croix de suppression des liaisons : rendues ici, au-dessus des nœuds -->
++        <svg id="edge-handles" width="12000" height="9000"></svg>
+       </div>
+       <div class="graph-tools">
+         <button id="g-fit" title="Ajuster">⤢</button>
+--- a/app/web/style.css
++++ b/app/web/style.css
+@@ -71,14 +71,20 @@
+ }
+ .graph.panning{cursor:grabbing}
+ .graph-world{position:absolute;top:0;left:0;transform-origin:0 0}
+-#edges{position:absolute;top:0;left:0;overflow:visible;pointer-events:none}
++#edges{position:absolute;top:0;left:0;overflow:visible;pointer-events:none;z-index:1}
+ .edge-line{fill:none;stroke:#4b5a6b;stroke-width:2}
+ .edge-hit{fill:none;stroke:transparent;stroke-width:16;pointer-events:stroke;cursor:pointer}
+-.edge:hover .edge-line{stroke:var(--acc)}
+-.edge-del{opacity:0;pointer-events:none}
+-.edge:hover .edge-del{opacity:1;pointer-events:auto}
++.edge:hover .edge-line,.edge.hot .edge-line{stroke:var(--acc)}
++
++/* Croix « supprimer la liaison » : couche dédiée AU-DESSUS des nœuds (z-index
++   supérieur à .gnode/.port), sinon un nœud posé sur le milieu d'une liaison
++   capte le clic et la croix devient incliquable. */
++#edge-handles{position:absolute;top:0;left:0;overflow:visible;pointer-events:none;z-index:4}
++.edge-del{opacity:.5;pointer-events:auto;cursor:pointer;transition:opacity .12s}
++.edge-del:hover,.edge-del.hot{opacity:1}
+ .edge-del circle{fill:#e5484d}
+-.edge-del text{fill:#fff;font-size:12px;text-anchor:middle;dominant-baseline:central}
++.edge-del .edge-del-hit{fill:transparent;stroke:none}
++.edge-del text{fill:#fff;font-size:12px;text-anchor:middle;dominant-baseline:central;pointer-events:none}
+ 
+ /* ---------------- noeuds ---------------- */
+ .gnode{
+--- a/config.yaml
++++ b/config.yaml
+@@ -1,5 +1,5 @@
+ name: "Automation Flow Studio"
+-version: "1.0.2"
++version: "1.0.3"
+ slug: "automation_flow_studio"
+ description: "Schématisez, éditez (schéma / visuel / YAML) et déployez vos automatisations Home Assistant"
+ url: "https://github.com/VOTRE_COMPTE/automation-flow-studio"

@@ -1,0 +1,10 @@
+.env
+data/
+config/
+ha-config/
+__pycache__/
+*.pyc
+*.tar.gz
+*.sha256
+.venv/
+venv/

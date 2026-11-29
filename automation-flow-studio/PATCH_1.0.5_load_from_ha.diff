@@ -1,0 +1,252 @@
+--- a/app/ha.py
++++ b/app/ha.py
+@@ -53,5 +53,30 @@
+         return self._request("POST", f"/config/automation/config/{automation_id}",
+                              json=config)
+ 
++    def automation_config(self, automation_id):
++        return self._request("GET", f"/config/automation/config/{automation_id}")
++
++    def automations(self):
++        """Liste les automatisations telles que HA les connaît (lecture seule).
++
++        Les attributs `id` (identifiant de config) et `friendly_name` (alias)
++        viennent de l'état de l'entité automation.* : aucune écriture ici.
++        """
++        items = []
++        for state in self.states():
++            entity_id = str(state.get("entity_id") or "")
++            if not entity_id.startswith("automation."):
++                continue
++            attrs = state.get("attributes") or {}
++            items.append({
++                "id": str(attrs.get("id") or entity_id.split(".", 1)[1]),
++                "entity_id": entity_id,
++                "alias": attrs.get("friendly_name") or entity_id,
++                "state": state.get("state"),
++                "last_triggered": attrs.get("last_triggered"),
++            })
++        items.sort(key=lambda item: str(item["alias"]).lower())
++        return items
++
+     def reload_automations(self):
+         return self._request("POST", "/services/automation/reload", json={})
+--- a/app/main.py
++++ b/app/main.py
+@@ -18,7 +18,7 @@
+ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ # web/ vit sous app/ (en conteneur : /app/app/main.py -> /app/app/web)
+ WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
+-VERSION = "1.0.4"
++VERSION = "1.0.5"
+ 
+ 
+ def load_options():
+@@ -155,6 +155,47 @@
+     return jsonify({"ok": True, "services": items})
+ 
+ 
++# --- lecture des automatisations de HA -------------------------------------
++@app.get("/api/ha/automations")
++def ha_automations():
++    if not ha.available:
++        return fail("API Home Assistant indisponible : renseignez AFS_HA_TOKEN "
++                    "(ou SUPERVISOR_TOKEN).", 502)
++    try:
++        items = ha.automations()
++    except Exception as exc:
++        return fail(f"Lecture des automatisations impossible : {exc}", 502)
++    return jsonify({"ok": True, "count": len(items), "automations": items})
++
++
++@app.get("/api/ha/automations/<automation_id>")
++def ha_automation_get(automation_id):
++    if not ha.available:
++        return fail("API Home Assistant indisponible : renseignez AFS_HA_TOKEN "
++                    "(ou SUPERVISOR_TOKEN).", 502)
++    try:
++        config = ha.automation_config(automation_id)
++    except Exception as exc:
++        return fail(f"Automatisation « {automation_id} » illisible via l'API : {exc}", 502)
++    if not isinstance(config, dict):
++        return fail(f"Automatisation « {automation_id} » : configuration vide "
++                    "ou illisible (entité orpheline ?)", 404)
++
++    text = dump_yaml(config)
++    payload = {"ok": True, "id": automation_id, "yaml": text, "flow": None,
++               "count": 0, "warning": None}
++    try:
++        flow, count = yaml_to_flow(text, 0)
++    except (ParseError, FlowError) as exc:
++        payload["warning"] = (f"Graphe non reconstruit ({exc}). Le YAML est "
++                              "disponible dans l'onglet YAML.")
++        return jsonify(payload)
++
++    payload["flow"] = flow
++    payload["count"] = count
++    return jsonify(payload)
++
++
+ # --- schémas ---------------------------------------------------------------
+ @app.get("/api/flows")
+ def flows_list():
+--- a/app/web/index.html
++++ b/app/web/index.html
+@@ -24,6 +24,7 @@
+     <button id="btn-new" class="btn">Nouveau</button>
+     <button id="btn-save" class="btn">Enregistrer</button>
+     <button id="btn-import" class="btn">Importer</button>
++    <button id="btn-ha" class="btn" title="Lire les automatisations existantes dans Home Assistant">Charger depuis HA</button>
+     <button id="btn-deploy" class="btn primary">Déployer</button>
+   </div>
+ </header>
+--- a/app/web/app.js
++++ b/app/web/app.js
+@@ -502,6 +502,7 @@
+   document.getElementById("modal-title").textContent = title;
+   document.getElementById("modal-body").innerHTML = html;
+   modal.classList.remove("hidden");
++  document.getElementById("modal-ok").classList.remove("hidden");
+   document.getElementById("modal-cancel").onclick = () => modal.classList.add("hidden");
+   document.getElementById("modal-ok").onclick = () => {
+     modal.classList.add("hidden");
+@@ -569,6 +570,92 @@
+   );
+ }
+ 
++/* ---------------------------- chargement depuis HA ------------------------ */
++async function loadHaAutomation(item) {
++  try {
++    const data = await api("api/ha/automations/" + encodeURIComponent(item.id));
++    if (!data.ok) { toast(data.error, true); return; }
++    document.getElementById("modal").classList.add("hidden");
++    if (data.flow) {
++      State.flow = data.flow;
++      State.yamlDirty = false;
++      State.flow.name = State.flow.name || item.alias;
++      document.getElementById("flow-name").value = State.flow.name;
++      syncOptionsToUi();
++      refreshGraph();
++      showInspector(null);
++      State.graph.fit();
++      toast("Chargée depuis HA : " + item.alias +
++        " — modifiez puis « Enregistrer » ou « Déployer ».");
++    } else {
++      document.querySelector('.tab[data-view="yaml"]').click();
++      document.getElementById("yaml").value = data.yaml;
++      State.yamlDirty = true;
++      toast(data.warning || "YAML chargé — cliquez « Appliquer au schéma ».", true);
++    }
++  } catch (error) { toast(error.message, true); }
++}
++
++async function openHaPicker() {
++  if (!State.haAvailable) {
++    toast("API Home Assistant indisponible : renseignez AFS_HA_TOKEN " +
++      "(ou SUPERVISOR_TOKEN) puis relancez AFS.", true);
++    return;
++  }
++  const modal = document.getElementById("modal");
++  document.getElementById("modal-title").textContent = "Charger depuis HA";
++  const body = document.getElementById("modal-body");
++  body.innerHTML = '<p style="color:#93a1b0;font-size:12px">Lecture de Home Assistant…</p>';
++  modal.classList.remove("hidden");
++  document.getElementById("modal-cancel").onclick = () => modal.classList.add("hidden");
++  const okButton = document.getElementById("modal-ok");
++  okButton.onclick = null;
++  okButton.classList.add("hidden");
++
++  let data;
++  try {
++    data = await api("api/ha/automations");
++  } catch (error) {
++    body.innerHTML = '<p class="ha-err">✕ ' + esc(error.message) + "</p>" +
++      '<p style="color:#93a1b0;font-size:12px">Vérifiez AFS_HA_URL / AFS_HA_TOKEN.</p>';
++    okButton.onclick = () => modal.classList.add("hidden");
++    okButton.classList.remove("hidden");
++    return;
++  }
++
++  body.innerHTML =
++    '<p style="color:#93a1b0;font-size:12px">' + (data.count || 0) +
++    " automatisation(s) lue(s) dans Home Assistant. Cliquez pour ouvrir le " +
++    "graphe — <b>le schéma en cours est remplacé</b> (les schémas enregistrés " +
++    "et les automatisations de HA ne sont pas touchés tant que vous ne déployez pas).</p>" +
++    '<input id="ha-filter" placeholder="Filtrer par nom ou identifiant…">' +
++    '<div class="ha-list" id="ha-list"></div>';
++
++  const list = document.getElementById("ha-list");
++  const render = (filter) => {
++    const needle = (filter || "").toLowerCase();
++    const items = (data.automations || []).filter(a =>
++      !needle ||
++      String(a.alias).toLowerCase().indexOf(needle) >= 0 ||
++      String(a.id).indexOf(needle) >= 0);
++    list.innerHTML = "";
++    if (!items.length) {
++      list.innerHTML = '<div class="empty">Aucune correspondance.</div>';
++      return;
++    }
++    items.forEach(a => {
++      const row = document.createElement("button");
++      row.className = "ha-item" + (a.state === "on" ? " on" : "");
++      row.innerHTML = '<span class="ha-alias">' + esc(a.alias) + "</span>" +
++        '<span class="ha-meta">' + esc(a.state || "?") + " · " + esc(a.id) + "</span>";
++      row.onclick = () => loadHaAutomation(a);
++      list.appendChild(row);
++    });
++  };
++  render("");
++  document.getElementById("ha-filter").addEventListener("input", e => render(e.target.value));
++}
++
+ /* ------------------------------- référentiels ----------------------------- */
+ async function loadDatalists() {
+   try {
+@@ -661,6 +748,7 @@
+   };
+   document.getElementById("btn-save").onclick = saveFlow;
+   document.getElementById("btn-import").onclick = importYaml;
++  document.getElementById("btn-ha").onclick = openHaPicker;
+   document.getElementById("btn-deploy").onclick = deploy;
+   document.getElementById("btn-recompile").onclick = () => {
+     State.yamlDirty = false; compileNow();
+--- a/app/web/style.css
++++ b/app/web/style.css
+@@ -210,6 +210,7 @@
+   align-items:center;justify-content:center;z-index:60;
+ }
+ .modal.hidden{display:none}
++.hidden{display:none}
+ .modal-box{
+   background:var(--bg2);border:1px solid var(--line);border-radius:12px;
+   padding:16px;width:min(760px,92vw);max-height:86vh;overflow:auto;
+@@ -221,3 +222,19 @@
+   border-radius:8px;padding:10px;font-family:ui-monospace,Menlo,Consolas,monospace;
+   font-size:13px;
+ }
++
++/* ---------------- chargement depuis HA ---------------- */
++.modal input#ha-filter{
++  width:100%;margin:8px 0;padding:8px 10px;background:#0b0e12;color:#cfe3ff;
++  border:1px solid var(--line);border-radius:8px;font-size:13px;outline:none;
++}
++.ha-list{display:flex;flex-direction:column;gap:4px;max-height:52vh;overflow:auto}
++.ha-item{display:flex;gap:10px;align-items:center;text-align:left;cursor:pointer;
++  background:var(--bg3);border:1px solid var(--line);border-radius:8px;
++  padding:8px 10px;color:var(--fg);font-size:13px}
++.ha-item:hover{border-color:var(--acc)}
++.ha-item .ha-alias{flex:1}
++.ha-item.on .ha-alias{color:#7ee787}
++.ha-item .ha-meta{color:var(--fg2);font-size:11px;
++  font-family:ui-monospace,Menlo,Consolas,monospace}
++.ha-err{color:#ff8b8b;font-size:13px}
+--- a/config.yaml
++++ b/config.yaml
+@@ -1,5 +1,5 @@
+ name: "Automation Flow Studio"
+-version: "1.0.4"
++version: "1.0.5"
+ slug: "automation_flow_studio"
+ description: "Schématisez, éditez (schéma / visuel / YAML) et déployez vos automatisations Home Assistant"
+ url: "https://github.com/noboonone/automation-flow-studio"

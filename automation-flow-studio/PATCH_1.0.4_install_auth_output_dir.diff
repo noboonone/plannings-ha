@@ -1,0 +1,369 @@
+diff -ru afs_103_clean/.gitignore afs_work/.gitignore
+--- afs_103_clean/.gitignore	2026-10-13 15:53:55.000000000 +0000
++++ afs_work/.gitignore	2026-10-13 17:18:15.464268589 +0000
+@@ -3,3 +3,7 @@
+ ha-config/
+ __pycache__/
+ *.pyc
++*.tar.gz
++*.sha256
++.venv/
++venv/
+diff -ru afs_103_clean/README.md afs_work/README.md
+--- afs_103_clean/README.md	2026-10-13 15:28:28.000000000 +0000
++++ afs_work/README.md	2026-10-13 17:18:39.938621506 +0000
+@@ -14,10 +14,46 @@
+ 3. *Automation Flow Studio* apparaît en haut de la boutique → **Installer**.
+ 4. Lancez-le : une icône **Flow Studio** s'ajoute à la barre latérale.
+ 
++En add-on, l'accès à Home Assistant passe par le jeton du Supervisor : rien à
++configurer, l'interface est servie par l'ingress (pas de port à ouvrir).
++
+ ### B. Dépôt GitHub
+ 
+ 1. Poussez le contenu du dossier (avec `repository.yaml` à la racine) sur un dépôt.
+ 2. Boutique → ⋮ → **Dépôts** → collez l'URL → Ajouter → Installez.
+ 
+-### C. Docker autonome
++### C. Docker autonome (n'importe quel Ubuntu)
++
++```bash
++cd automation_flow_studio
++./install.sh          # crée le .env, construit et démarre le conteneur
++```
++
++`install.sh` utilise `docker compose` v2 s'il est présent, sinon l'ancien
++`docker-compose`, sinon se rabat sur `docker build` + `docker run` — donc il
++fonctionne sur une machine où seul `docker.io` est installé.
++
++Le YAML produit en mode « fichier » est écrit dans `AFS_OUTPUT_DIR` (défaut
++`/config` dans le conteneur) ; le dossier de l'hôte monté dessus est
++`AFS_OUTPUT_DIR_HOST` (défaut `./config`). Le fichier survit donc aux
++reconstructions du conteneur.
++
++## Options (env / options d'add-on)
++
++| Variable | Défaut | Rôle |
++|---|---|---|
++| `AFS_DEPLOY_MODE` | `file` (conteneur) / `api` (add-on) | `api` = écrit dans HA via l'API, `file` = écrit un YAML |
++| `AFS_SYNTAX` | `modern` | `modern` (`triggers/conditions/actions`) ou `legacy` |
++| `AFS_HEAD_CONDITIONS` | `false` | regroupe les conditions en tête d'automatisation |
++| `AFS_OUTPUT_FILE` | `automations_flow_studio.yaml` | nom du fichier écrit |
++| `AFS_OUTPUT_DIR` | `/config` | dossier de sortie (dans le conteneur) |
++| `AFS_OUTPUT_DIR_HOST` | `./config` | dossier de l'hôte monté sur `/config` (compose/install.sh) |
++| `AFS_AUTO_RELOAD` | `true` | recharge les automatisations après écriture |
++| `AFS_AUTH_USER` / `AFS_AUTH_PASSWORD` | vide | active l'authentification HTTP Basic si les deux sont posés |
++| `AFS_HA_URL` / `AFS_HA_TOKEN` | vide | HA distant en mode `api` (le jeton reste côté serveur) |
++
++## Mise à jour
+ 
++Chaque version est livrée aussi en archive `automation_flow_studio-<version>.tar.gz`
++(avec son `sha256sum`) et, pour les correctifs, en `PATCH_<version>_<sujet>.diff`
++à relire avant copie.
+diff -ru afs_103_clean/app/main.py afs_work/app/main.py
+--- afs_103_clean/app/main.py	2026-10-13 16:48:27.000000000 +0000
++++ afs_work/app/main.py	2026-10-13 17:18:21.415354425 +0000
+@@ -1,6 +1,7 @@
+ """Automation Flow Studio — serveur Flask (add-on HA + conteneur Docker)."""
+ from __future__ import annotations
+ 
++import hmac
+ import json
+ import logging
+ import os
+@@ -17,7 +18,7 @@
+ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ # web/ vit sous app/ (en conteneur : /app/app/main.py -> /app/app/web)
+ WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
+-VERSION = "1.0.3"
++VERSION = "1.0.4"
+ 
+ 
+ def load_options():
+@@ -27,7 +28,10 @@
+         "head_conditions": os.environ.get("AFS_HEAD_CONDITIONS", "false") == "true",
+         "deploy_mode": os.environ.get("AFS_DEPLOY_MODE", "api"),
+         "output_file": os.environ.get("AFS_OUTPUT_FILE", "automations_flow_studio.yaml"),
++        "output_dir": os.environ.get("AFS_OUTPUT_DIR", "/config"),
+         "auto_reload": os.environ.get("AFS_AUTO_RELOAD", "true") == "true",
++        "auth_user": os.environ.get("AFS_AUTH_USER", ""),
++        "auth_password": os.environ.get("AFS_AUTH_PASSWORD", ""),
+     }
+     path = "/data/options.json"
+     if os.path.exists(path):
+@@ -48,6 +52,34 @@
+ app = Flask(__name__, static_folder=None)
+ ha = HomeAssistant()
+ 
++AUTH_USER = str(OPTIONS.get("auth_user") or "")
++AUTH_PASSWORD = str(OPTIONS.get("auth_password") or "")
++AUTH_ENABLED = bool(AUTH_USER and AUTH_PASSWORD)
++
++
++@app.before_request
++def _require_auth():
++    """Protection HTTP Basic.
++
++    Inactive tant que AFS_AUTH_USER et AFS_AUTH_PASSWORD ne sont pas posés
++    (le mode boucle locale reste utilisable sans rien configurer). /api/health
++    reste ouvert pour le watchdog et les sondes locales.
++    """
++    if not AUTH_ENABLED:
++        return None
++    if request.path == "/api/health":
++        return None
++    auth = request.authorization
++    if auth and auth.username == AUTH_USER and hmac.compare_digest(
++        auth.password or "", AUTH_PASSWORD
++    ):
++        return None
++    return (
++        jsonify({"ok": False, "error": "Authentification requise"}),
++        401,
++        {"WWW-Authenticate": 'Basic realm="Automation Flow Studio"'},
++    )
++
+ 
+ def fail(message, code=400, **extra):
+     payload = {"ok": False, "error": str(message)}
+@@ -82,7 +114,8 @@
+     return jsonify({
+         "ok": True,
+         "version": VERSION,
+-        "options": OPTIONS,
++        "options": {k: v for k, v in OPTIONS.items() if k != "auth_password"},
++        "auth_required": AUTH_ENABLED,
+         "ha_available": ha.available,
+         "data_dir": str(storage.DATA_DIR),
+     })
+@@ -190,7 +223,8 @@
+ 
+ # --- déploiement -----------------------------------------------------------
+ def _write_file_mode(automation):
+-    target = os.path.join("/config", OPTIONS["output_file"])
++    output_dir = str(OPTIONS.get("output_dir") or "/config")
++    target = os.path.join(output_dir, OPTIONS["output_file"])
+     existing = []
+     created = False
+     if os.path.exists(target):
+diff -ru afs_103_clean/config.yaml afs_work/config.yaml
+--- afs_103_clean/config.yaml	2026-10-13 16:48:27.000000000 +0000
++++ afs_work/config.yaml	2026-10-13 17:18:36.534572434 +0000
+@@ -1,8 +1,8 @@
+ name: "Automation Flow Studio"
+-version: "1.0.3"
++version: "1.0.4"
+ slug: "automation_flow_studio"
+ description: "Schématisez, éditez (schéma / visuel / YAML) et déployez vos automatisations Home Assistant"
+-url: "https://github.com/VOTRE_COMPTE/automation-flow-studio"
++url: "https://github.com/noboonone/automation-flow-studio"
+ arch:
+   - aarch64
+   - amd64
+@@ -32,11 +32,17 @@
+   head_conditions: false
+   deploy_mode: api
+   output_file: automations_flow_studio.yaml
++  output_dir: /config
+   auto_reload: true
++  auth_user: ""
++  auth_password: ""
+ schema:
+   log_level: list(trace|debug|info|notice|warning|error|fatal)
+   syntax: list(modern|legacy)
+   head_conditions: bool
+   deploy_mode: list(api|file)
+   output_file: str
++  output_dir: str
+   auto_reload: bool
++  auth_user: str?
++  auth_password: password?
+diff -ru afs_103_clean/docker-compose.yml afs_work/docker-compose.yml
+--- afs_103_clean/docker-compose.yml	2026-10-13 15:28:28.000000000 +0000
++++ afs_work/docker-compose.yml	2026-10-13 17:18:32.575515355 +0000
+@@ -4,12 +4,26 @@
+     container_name: automation-flow-studio
+     restart: unless-stopped
+     ports:
+-      - "8099:8099"
++      - "${AFS_PORT:-8099}:8099"
+     environment:
+-      AFS_DEPLOY_MODE: "file"        # api = réservé à l'add-on HA
+-      AFS_SYNTAX: "modern"
++      AFS_DEPLOY_MODE: "${AFS_DEPLOY_MODE:-file}"   # api = réservé à l'add-on HA
++      AFS_SYNTAX: "${AFS_SYNTAX:-modern}"
++      AFS_HEAD_CONDITIONS: "${AFS_HEAD_CONDITIONS:-false}"
+       AFS_DATA_DIR: "/data"
++      AFS_PORT: "8099"
++      AFS_LOG_LEVEL: "${AFS_LOG_LEVEL:-info}"
++      # mode « fichier » : le YAML est écrit dans /config (voir le montage plus bas)
++      AFS_OUTPUT_DIR: "/config"
++      AFS_OUTPUT_FILE: "${AFS_OUTPUT_FILE:-automations_flow_studio.yaml}"
++      AFS_AUTO_RELOAD: "${AFS_AUTO_RELOAD:-true}"
++      # authentification : active dès que les deux variables sont non vides
++      AFS_AUTH_USER: "${AFS_AUTH_USER:-}"
++      AFS_AUTH_PASSWORD: "${AFS_AUTH_PASSWORD:-}"
++      # HA distant (mode api uniquement)
++      AFS_HA_URL: "${AFS_HA_URL:-}"
++      AFS_HA_TOKEN: "${AFS_HA_TOKEN:-}"
+     volumes:
+       - ./data:/data
+-      # décommentez pour écrire dans un dossier /config monté :
+-      # - /chemin/vers/homeassistant:/config
++      # Dossier de l'hôte qui reçoit le YAML (AFS_OUTPUT_DIR_HOST dans .env).
++      # Par défaut ./config : le YAML survit aux rebuilds du conteneur.
++      - ${AFS_OUTPUT_DIR_HOST:-./config}:/config
+diff -ru afs_103_clean/env.example afs_work/env.example
+--- afs_103_clean/env.example	2026-10-13 15:53:55.000000000 +0000
++++ afs_work/env.example	2026-10-13 17:18:39.939621520 +0000
+@@ -2,7 +2,7 @@
+ # NE JAMAIS COMMITER CE FICHIER
+ 
+ # api  = écrit dans Home Assistant via son API (jeton longue durée requis)
+-# file = écrit un YAML dans le dossier /config monté
++# file = écrit un YAML dans le dossier monté sur /config
+ AFS_DEPLOY_MODE=file
+ AFS_SYNTAX=modern
+ AFS_HEAD_CONDITIONS=false
+@@ -12,10 +12,19 @@
+ AFS_PORT=8099
+ AFS_LOG_LEVEL=info
+ 
++# --- Dossier de sortie du YAML en mode « fichier » ---
++# Dans le conteneur, le fichier est écrit dans AFS_OUTPUT_DIR (/config).
++# AFS_OUTPUT_DIR_HOST = dossier de l'hôte monté sur /config (docker compose
++# et install.sh s'en servent). Par défaut ./config, donc le YAML survit aux
++# reconstructions du conteneur au lieu de rester dans sa couche jetable.
++AFS_OUTPUT_DIR_HOST=./config
++
+ # --- HA distant (mode api uniquement) ---
+ # AFS_HA_URL=http://192.0.2.10:8123/api
+ # AFS_HA_TOKEN=<jeton longue durée HA>
+ 
+-# --- Protection par mot de passe (indispensable si exposé au réseau) ---
+-# AFS_AUTH_USER=admin
+-# AFS_AUTH_PASSWORD=change-moi
++# --- Protection par identifiant + mot de passe ---
++# Active l'authentification HTTP Basic dès que les DEUX sont non vides.
++# /api/health reste ouvert (watchdog). Laissez vide en boucle locale seule.
++# AFS_AUTH_USER=<votre identifiant>
++# AFS_AUTH_PASSWORD=<mot de passe>
+diff -ru afs_103_clean/install.sh afs_work/install.sh
+--- afs_103_clean/install.sh	2026-10-13 15:53:55.000000000 +0000
++++ afs_work/install.sh	2026-10-13 17:18:32.566515225 +0000
+@@ -1,10 +1,15 @@
+ #!/usr/bin/env bash
+ # Installation d'Automation Flow Studio (conteneur Docker autonome).
+ # Usage :  ./install.sh          (depuis le dossier du projet)
++# Fonctionne avec Docker Compose v2, l'ancien docker-compose v1,
++# ou sans aucun compose (repli en `docker build` + `docker run`).
+ set -euo pipefail
+ 
+ cd "$(dirname "$0")"
+ 
++IMAGE="automation-flow-studio:latest"
++CONTAINER="automation-flow-studio"
++
+ if ! command -v docker >/dev/null 2>&1; then
+     echo "Docker absent. Installe-le d'abord :"
+     echo "  sudo apt-get update && sudo apt-get install -y docker.io docker-compose-v2"
+@@ -17,12 +22,61 @@
+     echo "[AFS] .env créé depuis env.example (mode 'file')."
+ fi
+ 
+-mkdir -p data ha-config
+-docker compose up -d --build
+-sleep 4
+-echo
+-docker compose ps
++# .env -> variables du shell (docker compose le fait seul, pas le repli manuel).
++set -a
++# shellcheck disable=SC1091
++. ./.env
++set +a
++
++PORT="${AFS_PORT:-8099}"
++OUT_HOST="${AFS_OUTPUT_DIR_HOST:-./config}"
++
++mkdir -p data "${OUT_HOST}"
++
++if docker compose version >/dev/null 2>&1; then
++    echo "[AFS] Docker Compose v2 détecté."
++    docker compose up -d --build
++    sleep 4
++    docker compose ps
++elif command -v docker-compose >/dev/null 2>&1; then
++    echo "[AFS] Ancien 'docker-compose' (v1) détecté."
++    docker-compose up -d --build
++    sleep 4
++    docker-compose ps
++else
++    echo "[AFS] Aucun 'docker compose' : repli en docker build + docker run."
++    docker rm -f "${CONTAINER}" >/dev/null 2>&1 || true
++    docker build -t "${IMAGE}" .
++    docker run -d --name "${CONTAINER}" --restart unless-stopped \
++        -p "${PORT}:8099" \
++        -v "$(pwd)/data:/data" \
++        -v "$(cd "${OUT_HOST}" && pwd):/config" \
++        -e AFS_DEPLOY_MODE="${AFS_DEPLOY_MODE:-file}" \
++        -e AFS_SYNTAX="${AFS_SYNTAX:-modern}" \
++        -e AFS_HEAD_CONDITIONS="${AFS_HEAD_CONDITIONS:-false}" \
++        -e AFS_OUTPUT_DIR="/config" \
++        -e AFS_OUTPUT_FILE="${AFS_OUTPUT_FILE:-automations_flow_studio.yaml}" \
++        -e AFS_AUTO_RELOAD="${AFS_AUTO_RELOAD:-true}" \
++        -e AFS_DATA_DIR="/data" \
++        -e AFS_PORT="8099" \
++        -e AFS_LOG_LEVEL="${AFS_LOG_LEVEL:-info}" \
++        -e AFS_AUTH_USER="${AFS_AUTH_USER:-}" \
++        -e AFS_AUTH_PASSWORD="${AFS_AUTH_PASSWORD:-}" \
++        -e AFS_HA_URL="${AFS_HA_URL:-}" \
++        -e AFS_HA_TOKEN="${AFS_HA_TOKEN:-}" \
++        "${IMAGE}"
++    sleep 4
++    docker ps --filter "name=${CONTAINER}"
++fi
++
+ echo
+-curl -s http://127.0.0.1:8099/api/health || echo "Health-check indisponible"
++if curl -s -m 5 "http://127.0.0.1:${PORT}/api/health"; then
++    echo
++else
++    echo "Health-check indisponible (le conteneur démarre peut-être encore)."
++fi
+ echo
+-echo "[AFS] Interface : http://$(hostname -I | awk '{print $1}'):8099/"
++echo "[AFS] Interface : http://$(hostname -I | awk '{print $1}'):${PORT}/"
++if [ -n "${AFS_AUTH_USER:-}" ]; then
++    echo "[AFS] Authentification activée (identifiant : ${AFS_AUTH_USER})."
++fi
+Only in afs_work: repository.yaml
+diff -ru afs_103_clean/run.sh afs_work/run.sh
+--- afs_103_clean/run.sh	2026-10-13 15:28:28.000000000 +0000
++++ afs_work/run.sh	2026-10-13 17:18:36.528572348 +0000
+@@ -9,7 +9,10 @@
+     export AFS_HEAD_CONDITIONS="$(jq -r '.head_conditions // false' "${OPTIONS}")"
+     export AFS_DEPLOY_MODE="$(jq -r '.deploy_mode   // "api"'   "${OPTIONS}")"
+     export AFS_OUTPUT_FILE="$(jq -r '.output_file   // "automations_flow_studio.yaml"' "${OPTIONS}")"
++    export AFS_OUTPUT_DIR="$(jq -r '.output_dir     // "/config"' "${OPTIONS}")"
+     export AFS_AUTO_RELOAD="$(jq -r '.auto_reload   // true'    "${OPTIONS}")"
++    export AFS_AUTH_USER="$(jq -r '.auth_user       // ""'      "${OPTIONS}")"
++    export AFS_AUTH_PASSWORD="$(jq -r '.auth_password // ""'    "${OPTIONS}")"
+     export AFS_DATA_DIR="/data"
+ else
+     : "${AFS_LOG_LEVEL:=info}"
+@@ -17,11 +20,15 @@
+     : "${AFS_HEAD_CONDITIONS:=false}"
+     : "${AFS_DEPLOY_MODE:=api}"
+     : "${AFS_OUTPUT_FILE:=automations_flow_studio.yaml}"
++    : "${AFS_OUTPUT_DIR:=/config}"
+     : "${AFS_AUTO_RELOAD:=true}"
++    : "${AFS_AUTH_USER:=}"
++    : "${AFS_AUTH_PASSWORD:=}"
+     : "${AFS_DATA_DIR:=/data}"
+ fi
+ 
+ mkdir -p "${AFS_DATA_DIR}/flows" 2>/dev/null || true
++mkdir -p "${AFS_OUTPUT_DIR}" 2>/dev/null || true
+ 
+ echo "[AFS] Démarrage sur le port ${AFS_PORT:-8099} (mode=${AFS_DEPLOY_MODE})"
+ exec python3 -m app.main
