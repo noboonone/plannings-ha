@@ -78,3 +78,7 @@ WebSocket `/api/websocket` (helpers `input_boolean`) ;
   `homeassistant_api: true`).
 - Surcharges hors add-on : `PLANNING_HA_URL`, `PLANNING_HA_TOKEN`, `PLANNING_DATA_DIR`,
   `PLANNING_PORT`.
+
+## Avertissement
+
+Ce logiciel est fourni en l'état, sans garantie d'aucune sorte. L'auteur décline toute responsabilité en cas de dommage, de perte de données ou de dysfonctionnement lié à son utilisation, y compris sur des équipements physiques pilotés via Home Assistant. Voir [DISCLAIMER.md](DISCLAIMER.md).
