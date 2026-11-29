@@ -1,7 +1,7 @@
 'use strict';
 
 /* =========================================================
-   Plannings HA — plannings multi-entités, créneaux au quart
+   Noboon — plannings multi-entités, créneaux au quart
    d'heure, couleurs par entité, thème Home Assistant.
    ========================================================= */
 

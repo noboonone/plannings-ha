@@ -1,10 +1,10 @@
-# Niko HA Add-ons
+# Noboon — depot d'add-ons Home Assistant
 
 Un seul depot d'add-ons Home Assistant, trois modules.
 
 | Dossier | Add-on | Description |
 |---|---|---|
-| `plannings-ha/` | Plannings HA | Planification horaire multi-entites, panneau lateral |
+| `plannings-ha/` | Noboon | Planification horaire multi-entites, panneau lateral |
 | `automation-flow-studio/` | Automation Flow Studio | Editeur d'automations (graphe, visuel, YAML) |
 | `daikin-thermostat-card/` | Daikin Thermostat Card | Carte Lovelace Better Daikin Thermostat (cadran + modes) |
 

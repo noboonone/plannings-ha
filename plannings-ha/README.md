@@ -1,11 +1,12 @@
-# Plannings HA — add-on Home Assistant
+# Noboon — add-on Home Assistant
 
 Panneau latéral de planification horaire, multi-entités.
 Même approche que Flow Studio : add-on à ingress, aucun port publié, panneau dans la barre latérale.
+Slug Supervisor inchangé (`plannings_ha`) : renommer l'add-on ne change ni l'URL de dépôt ni le dossier.
 
 ## Aperçu
 
-![Panneau Plannings HA — grille semaine 7 jours × 24 h, tuiles par entité et liste des plannings](docs/apercu-plannings.png)
+![Panneau Noboon — grille semaine 7 jours × 24 h, tuiles par entité et liste des plannings](docs/apercu-plannings.png)
 
 ## Ce que ça fait
 
@@ -51,7 +52,7 @@ Même approche que Flow Studio : add-on à ingress, aucun port publié, panneau 
 ### A. Dépôt d'add-ons (comme Flow Studio)
 1. Pousser ce dossier dans un dépôt git `plannings-ha` (avec `repository.json` à la racine).
 2. HA → Paramètres → Modules complémentaires → Boutique → ⋮ → Dépôts → ajouter l'URL.
-3. Installer « Plannings HA », démarrer. Le panneau apparaît dans la barre latérale.
+3. Installer « Noboon », démarrer. Le panneau apparaît dans la barre latérale.
 
 ### B. Add-on local
 1. Copier le dossier `plannings-ha/` dans `/addons/` de HAOS
@@ -63,7 +64,7 @@ Même approche que Flow Studio : add-on à ingress, aucun port publié, panneau 
 Aucune dépendance : Python 3 stdlib seulement (image `python:3.12-alpine`).
 
 ```
-python3 tests/sim.py          # 64 tests : API, quart d'heure, multi-entités, couleurs, helpers, moteur, ingress
+python3 tests/sim.py          # 75 tests : API, quart d'heure, multi-entités, couleurs, helpers, moteur, ingress
 ```
 
 `tests/mock_ha.py` simule une instance HA (2 clims, prises, lumière, ventilateur) et son
