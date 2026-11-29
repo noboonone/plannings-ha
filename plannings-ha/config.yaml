@@ -1,5 +1,5 @@
-name: Noboon
-version: "1.4.1"
+name: Plannings HA
+version: "1.4.2"
 slug: plannings_ha
 description: Plannings horaires multi-entités (chauffage, clim, ventilation, prises) — créneaux au quart d'heure, une couleur par entité, plusieurs plannings sauvegardés, moteur avec mode simulation
 url: https://github.com/noboonone/plannings-ha
@@ -13,7 +13,7 @@ ingress: true
 ingress_port: 8099
 homeassistant_api: true
 panel_icon: mdi:calendar-clock
-panel_title: Noboon
+panel_title: Plannings HA
 panel_admin: false
 ports:
   8099/tcp: null

@@ -1,12 +1,11 @@
-# Noboon — add-on Home Assistant
+# Plannings HA — add-on Home Assistant
 
 Panneau latéral de planification horaire, multi-entités.
 Même approche que Flow Studio : add-on à ingress, aucun port publié, panneau dans la barre latérale.
-Slug Supervisor inchangé (`plannings_ha`) : renommer l'add-on ne change ni l'URL de dépôt ni le dossier.
 
 ## Aperçu
 
-![Panneau Noboon — grille semaine 7 jours × 24 h, tuiles par entité et liste des plannings](docs/apercu-plannings.png)
+![Panneau Plannings HA — grille semaine 7 jours × 24 h, tuiles par entité et liste des plannings](docs/apercu-plannings.png)
 
 ## Ce que ça fait
 
@@ -52,7 +51,7 @@ Slug Supervisor inchangé (`plannings_ha`) : renommer l'add-on ne change ni l'UR
 ### A. Dépôt d'add-ons (comme Flow Studio)
 1. Pousser ce dossier dans un dépôt git `plannings-ha` (avec `repository.json` à la racine).
 2. HA → Paramètres → Modules complémentaires → Boutique → ⋮ → Dépôts → ajouter l'URL.
-3. Installer « Noboon », démarrer. Le panneau apparaît dans la barre latérale.
+3. Installer « Plannings HA », démarrer. Le panneau apparaît dans la barre latérale.
 
 ### B. Add-on local
 1. Copier le dossier `plannings-ha/` dans `/addons/` de HAOS

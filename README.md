@@ -1,10 +1,10 @@
-# Noboon HA — dépôt d'add-ons Home Assistant
+# Plannings HA — dépôt d'add-ons Home Assistant
 
 Un seul dépôt d'add-ons Home Assistant, trois modules.
 
 | Dossier | Add-on | Description |
 |---|---|---|
-| `plannings-ha/` | Noboon | Planification horaire multi-entités, panneau latéral |
+| `plannings-ha/` | Plannings HA | Planification horaire multi-entités, panneau latéral |
 | `automation-flow-studio/` | Automation Flow Studio | Éditeur d'automations (graphe, visuel, YAML) |
 | `daikin-thermostat-card/` | Daikin Thermostat Card | Carte Lovelace Better Daikin Thermostat (cadran + modes) |
 

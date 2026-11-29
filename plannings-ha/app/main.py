@@ -5,14 +5,14 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import engine, ha, helpers, store
 
-VERSION = "1.4.1"
+VERSION = "1.4.2"
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 PORT = int(os.environ.get("PLANNING_PORT") or os.environ.get("INGRESS_PORT") or 8099)
 HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "Noboon/" + VERSION
+    server_version = "PlanningsHA/" + VERSION
     protocol_version = "HTTP/1.1"
 
     # ---------- helpers ----------
@@ -275,7 +275,7 @@ def main():
     engine.start()
     threading.Thread(target=_bootstrap_helpers, daemon=True).start()
     srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
-    print("Noboon %s a l'ecoute sur 0.0.0.0:%d (data=%s)" % (VERSION, PORT, store.DATA_DIR), flush=True)
+    print("Plannings HA %s a l'ecoute sur 0.0.0.0:%d (data=%s)" % (VERSION, PORT, store.DATA_DIR), flush=True)
     srv.serve_forever()
 
 
