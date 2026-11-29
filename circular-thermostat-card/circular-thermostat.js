@@ -1,5 +1,5 @@
 /**
- * Better Daikin Thermostat Card
+ * Circular Thermostat Card
  * -------------------------------------------------------------
  * Carte Lovelace personnalisée reprenant l'esthétique de
  * "Better Thermostat UI" (cadran circulaire, gros affichage de
@@ -11,7 +11,7 @@
  * l'intégration officielle Daikin Onecta.
  *
  * Config minimale :
- *   type: custom:better-daikin-thermostat
+ *   type: custom:circular-thermostat
  *   entity: climate.salon
  *
  * Options :
@@ -82,7 +82,7 @@ function fmtTemp(v) {
   return Number.isInteger(v) ? String(v) : String(Math.round(v * 10) / 10);
 }
 
-class BetterDaikinThermostat extends HTMLElement {
+class CircularThermostatCard extends HTMLElement {
   static getStubConfig() {
     return { entity: 'climate.demo' };
   }
@@ -514,14 +514,14 @@ class BetterDaikinThermostat extends HTMLElement {
   }
 }
 
-customElements.define('better-daikin-thermostat', BetterDaikinThermostat);
+customElements.define('circular-thermostat', CircularThermostatCard);
 
 window.customCards = window.customCards || [];
 window.customCards.push({
-  type: 'better-daikin-thermostat',
-  name: 'Better Daikin Thermostat',
-  description: 'Thermostat circulaire avec boutons de modes — compatible Daikin Onecta',
+  type: 'circular-thermostat',
+  name: 'Circular Thermostat Card',
+  description: 'Thermostat circulaire avec boutons de modes pour toute entité climate.*',
   preview: false,
 });
 
-console.info('%c BETTER-DAIKIN-THERMOSTAT %c v1.0 ', 'background:#ff6a4d;color:#fff;border-radius:3px 0 0 3px', 'background:#333;color:#fff;border-radius:0 3px 3px 0');
+console.info('%c CIRCULAR-THERMOSTAT %c v1.0 ', 'background:#ff6a4d;color:#fff;border-radius:3px 0 0 3px', 'background:#333;color:#fff;border-radius:0 3px 3px 0');

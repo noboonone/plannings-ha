@@ -1,4 +1,4 @@
-# Better Daikin Thermostat Card
+# Circular Thermostat Card
 
 Carte Lovelace personnalisée pour Home Assistant : un cadran circulaire façon « Better Thermostat UI », avec en plus les **boutons de sélection de mode** (Chauffage, Climatisation, Ventilation, Déshumidification, Auto, Éteint).
 
@@ -16,11 +16,11 @@ Compatible avec **n'importe quelle entité `climate.*`**, notamment l'intégrati
 
 ## Installation
 
-1. Copier `better-daikin-thermostat.js` dans le dossier `config/www/` de Home Assistant.
+1. Copier `circular-thermostat.js` dans le dossier `config/www/` de Home Assistant.
 2. Ajouter la ressource dans **Paramètres → Tableaux de bord → Ressources** :
 
    ```
-   URL : /local/better-daikin-thermostat.js
+   URL : /local/circular-thermostat.js
    Type : JavaScript module
    ```
 
@@ -28,7 +28,7 @@ Compatible avec **n'importe quelle entité `climate.*`**, notamment l'intégrati
 
    ```yaml
    resources:
-     - url: /local/better-daikin-thermostat.js
+     - url: /local/circular-thermostat.js
        type: module
    ```
 
@@ -37,7 +37,7 @@ Compatible avec **n'importe quelle entité `climate.*`**, notamment l'intégrati
 ## Configuration
 
 ```yaml
-type: custom:better-daikin-thermostat
+type: custom:circular-thermostat
 entity: climate.salon
 name: Salon          # facultatif, défaut : friendly_name
 show_fan: true       # facultatif, rangée vitesse de ventilation (défaut : false)

@@ -1,0 +1,19 @@
+name: Circular Thermostat Card
+version: "1.1.0"
+slug: circular_thermostat_card
+description: Installe la carte Lovelace « Circular Thermostat Card » (cadran circulaire + boutons de mode pour climate.*) dans /config/www et enregistre la ressource Lovelace
+url: https://github.com/noboonone/plannings-ha/tree/main/circular-thermostat-card
+arch:
+  - amd64
+  - aarch64
+startup: once
+boot: manual
+init: false
+map:
+  - type: homeassistant_config
+    read_only: false
+homeassistant_api: true
+options:
+  resource_url: /local/circular-thermostat.js
+schema:
+  resource_url: str

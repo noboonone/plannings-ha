@@ -6,7 +6,7 @@ Un seul dépôt d'add-ons Home Assistant, trois modules.
 |---|---|---|
 | `plannings-ha/` | Plannings HA | Planification horaire multi-entités, panneau latéral |
 | `automation-flow-studio/` | Automation Flow Studio | Éditeur d'automations (graphe, visuel, YAML) |
-| `daikin-thermostat-card/` | Daikin Thermostat Card | Carte Lovelace Better Daikin Thermostat (cadran + modes) |
+| `circular-thermostat-card/` | Circular Thermostat Card | Carte Lovelace (cadran + modes) |
 
 ## Installation
 
@@ -14,7 +14,7 @@ Un seul dépôt d'add-ons Home Assistant, trois modules.
 2. Ajouter l'URL : `https://github.com/noboonone/plannings-ha`
 3. Installer l'add-on voulu, puis « Vérifier les mises à jour » pour le mettre à jour.
 
-Le module Daikin est un installeur : il copie la carte dans `/config/www` et enregistre
+Le module Circular Thermostat est un installeur : il copie la carte dans `/config/www` et enregistre
 la ressource Lovelace, puis s'arrête (`startup: once`, `boot: manual`). Le bouton « Démarrer »
 le rejoue après une restauration.
 

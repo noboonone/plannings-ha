@@ -1,7 +1,7 @@
-"""Daikin Thermostat Card — installeur.
+"""Circular Thermostat Card — installeur.
 
 1. copie la carte dans /config/www/ ;
-2. enregistre la ressource Lovelace /local/better-daikin-thermostat.js
+2. enregistre la ressource Lovelace /local/circular-thermostat.js
    si elle n'existe pas déjà (WebSocket `lovelace/resources/create`).
 
 L'add-on n'a rien à faire tourner : `startup: once` + `boot: manual`, il
@@ -14,9 +14,9 @@ import sys
 
 from ws_client import WS
 
-CARD = "/app/better-daikin-thermostat.js"
+CARD = "/app/circular-thermostat.js"
 TARGET_DIR = "/config/www"
-DEFAULT_URL = "/local/better-daikin-thermostat.js"
+DEFAULT_URL = "/local/circular-thermostat.js"
 
 
 def log(msg):
@@ -55,7 +55,7 @@ def register_resource(resource_url):
 
 
 def main():
-    log("Daikin Thermostat Card — installation")
+    log("Circular Thermostat Card — installation")
     try:
         install_file()
     except Exception as exc:  # noqa: BLE001
@@ -67,7 +67,7 @@ def main():
     except Exception as exc:  # noqa: BLE001
         log("AVERTISSEMENT ressource non enregistrée (%s)" % exc)
         log("À faire à la main: Paramètres → Tableaux de bord → Ressources → %s (module JavaScript)" % url)
-    log("terminé — la carte 'custom:better-daikin-thermostat' est disponible après rechargement du navigateur")
+    log("terminé — la carte 'custom:circular-thermostat' est disponible après rechargement du navigateur")
     return 0
 
 
