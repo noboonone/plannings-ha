@@ -5,7 +5,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import engine, ha, helpers, store
 
-VERSION = "1.4.2"
+VERSION = "1.4.3"
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 PORT = int(os.environ.get("PLANNING_PORT") or os.environ.get("INGRESS_PORT") or 8099)
 HEX = re.compile(r"^#[0-9a-fA-F]{6}$")

@@ -130,6 +130,9 @@ function renderGrid() {
   }
   updateHint();
   $('chk-enabled').checked = !!(S.plan && S.plan.active);
+  $('chk-enabled').title = (S.plan && S.plan.active && S.plan.helper_state === 'off')
+    ? 'Actif en base, mais suspendu par son switch HA (à ne décocher que pour le désactiver vraiment)'
+    : 'Active ou désactive ce planning (et son switch HA)';
 }
 
 function updateHint() {
@@ -208,12 +211,15 @@ function renderPlanList() {
   }
   S.plans.forEach((p) => {
     const gated = !!p.active && p.helper_state === 'off';
-    const row = el('div', 'plan-row' + (S.plan && S.plan.id === p.id ? ' cur' : '') + (p.active ? ' active' : ''));
+    const running = !!p.active && !gated;
+    const row = el('div', 'plan-row' + (S.plan && S.plan.id === p.id ? ' cur' : '') + (running ? ' active' : ''));
     const sw = document.createElement('input');
     sw.type = 'checkbox';
     sw.className = 'pact';
-    sw.checked = !!p.active;
-    sw.title = p.active ? 'Désactiver ce planning' : 'Activer ce planning';
+    sw.checked = running;
+    sw.disabled = gated;
+    sw.title = gated ? 'Suspendu par son switch HA (Tempo) — la coche = tourne maintenant'
+                     : (running ? 'Désactiver ce planning' : 'Activer ce planning');
     sw.onclick = (ev) => ev.stopPropagation();
     sw.onchange = async (ev) => {
       ev.stopPropagation();
@@ -231,16 +237,36 @@ function renderPlanList() {
     const n = Object.keys(p.slots || {}).length;
     main.appendChild(el('div', 'pmeta',
       (p.entities.length ? p.entities.map(entityName).join(' · ') : 'aucune entité') +
-      ' — ' + n + ' créneau(x)' + (p.active ? ' · actif' : ' · inactif') +
-      (gated ? ' · coupé par son switch HA' : '')));
+      ' — ' + n + ' créneau(x)' +
+      (running ? ' · actif' : (gated ? ' · suspendu (switch HA off)' : ' · inactif'))));
     row.appendChild(sw);
     row.appendChild(dots);
     row.appendChild(main);
-    if (p.active) row.appendChild(el('span', 'pbadge', '★ moteur'));
+    if (running) row.appendChild(el('span', 'pbadge', '★ moteur'));
     if (gated) row.appendChild(el('span', 'pbadge off', '⏸ switch off'));
     row.onclick = () => recallPlan(p.id);
     box.appendChild(row);
   });
+}
+
+/* La coche ne vaut que si l'état du switch est frais : on relit /api/schedules
+   périodiquement (Tempo coupe le switch sans passer par l'UI) et on ne redessine
+   que la liste, pour ne pas écraser un créneau en cours d'édition. */
+async function refreshGates() {
+  try {
+    const d = await api('api/schedules');
+    let changed = false;
+    (d.schedules || []).forEach((r) => {
+      const p = S.plans.find((x) => x.id === r.id);
+      if (!p) return;
+      if (p.helper_state !== r.helper_state || !!p.active !== !!r.active) {
+        p.helper_state = r.helper_state;
+        p.active = r.active;
+        changed = true;
+      }
+    });
+    if (changed) renderPlanList();
+  } catch (e) { /* hors ligne : on garde l'affichage courant */ }
 }
 
 function renderPlanSelect() {
@@ -357,7 +383,12 @@ async function setPlanActive(p, on) {
     method: 'POST', body: JSON.stringify({ active: !!on })
   });
   const i = S.plans.findIndex((x) => x.id === p.id);
-  if (i >= 0) S.plans[i] = d.schedule;
+  if (i >= 0) {
+    S.plans[i] = d.schedule;
+    // le switch suit la bascule (sync_switch côté serveur) : l'état effectif est connu
+    S.plans[i].helper_state = (d.schedule.helper && d.schedule.helper.entity_id)
+      ? (on ? 'on' : 'off') : null;
+  }
   if (S.plan && S.plan.id === p.id) S.plan = d.schedule;
   renderAll();
   return true;
@@ -676,6 +707,7 @@ function watchTheme() {
     window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
   } catch (e) { /* navigateur ancien */ }
   setInterval(applyTheme, 5000);
+  setInterval(refreshGates, 15000);
 }
 
 /* ---------------- init ---------------- */
