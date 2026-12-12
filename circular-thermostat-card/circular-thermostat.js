@@ -101,6 +101,7 @@ class CircularThermostatCard extends HTMLElement {
       show_swing: false,
       show_preset: false,
       show_glow: false,
+      show_ring: false,
       send_delay: 2000,
       ...config,
     };
@@ -125,7 +126,7 @@ class CircularThermostatCard extends HTMLElement {
       <style>${this._css()}</style>
       <ha-card>
         <div class="header">
-          <span class="ttl"><span class="title"></span><span class="ver">1.3</span></span>
+          <span class="ttl"><span class="title"></span><span class="ver">1.4</span></span>
           <ha-icon class="more" icon="mdi:dots-vertical"></ha-icon>
         </div>
 
@@ -182,6 +183,7 @@ class CircularThermostatCard extends HTMLElement {
       more: $('.more'),
       warn: $('.warn'),
       warnTxt: $('.warn span'),
+      dial: $('.dial'),
       svg: $('svg'),
       track: $('.track'),
       value: $('.value'),
@@ -210,6 +212,9 @@ class CircularThermostatCard extends HTMLElement {
     this._el.track.setAttribute('d', describeArc(GEO.cx, GEO.cy, GEO.r, GEO.A0, GEO.A0 + GEO.SPAN));
     this._el.track.style.strokeWidth = GEO.sw;
     this._el.value.style.strokeWidth = GEO.sw;
+
+    // Anneau de réglage (option show_ring, masqué par défaut)
+    this._el.dial.classList.toggle('ringless', !this._config.show_ring);
 
     // Halo lumineux derrière le cadran (option show_glow, désactivé par défaut)
     this._el.glowc.style.display = this._config.show_glow ? '' : 'none';
@@ -498,6 +503,9 @@ class CircularThermostatCard extends HTMLElement {
       .warn ha-icon { --mdc-icon-size:18px; }
 
       .dial { position:relative; width:100%; max-width:330px; margin:0 auto; }
+      .dial.ringless { max-width:none; }
+      .dial.ringless svg { display:none; }
+      .dial.ringless .center { position:static; inset:auto; padding:6px 0 2px; }
       svg { display:block; width:100%; height:auto; touch-action:none; }
       .track { stroke: #2e2e2e; stroke-linecap:round; }
       .value { stroke-linecap:round; transition: d .15s ease; }
@@ -569,4 +577,4 @@ window.customCards.push({
   preview: false,
 });
 
-console.info('%c CIRCULAR-THERMOSTAT %c v1.3 ', 'background:#ff6a4d;color:#fff;border-radius:3px 0 0 3px', 'background:#333;color:#fff;border-radius:0 3px 3px 0');
+console.info('%c CIRCULAR-THERMOSTAT %c v1.4 ', 'background:#ff6a4d;color:#fff;border-radius:3px 0 0 3px', 'background:#333;color:#fff;border-radius:0 3px 3px 0');
