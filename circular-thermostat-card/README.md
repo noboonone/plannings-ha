@@ -19,9 +19,17 @@ name: Salon
 show_fan: false
 show_swing: false
 show_preset: false
+show_glow: false      # halo derriere le cadran (defaut : desactive)
+send_delay: 2000      # ms avant envoi de la consigne apres un +/-
 ```
 
 Recharger le navigateur (Ctrl+F5) apres l'installation.
+
+## Comportement des boutons +/-
+
+La consigne s'affiche immediatement, mais `climate.set_temperature` n'est appele
+qu'une seule fois, `send_delay` ms apres la derniere tape (2000 par defaut) : marteler
+le + n'envoie plus une commande par appui.
 
 ## Options
 

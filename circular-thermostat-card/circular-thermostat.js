@@ -19,6 +19,8 @@
  *   show_fan: true         # affiche la rangée vitesse de ventilation
  *   show_swing: true       # affiche la rangée oscillation (swing)
  *   show_preset: true      # affiche la rangée presets
+ *   show_glow: true        # halo lumineux derrière le cadran (défaut: false)
+ *   send_delay: 2000       # ms d'attente après la dernière tape +/- avant envoi
  * -------------------------------------------------------------
  */
 
@@ -98,6 +100,8 @@ class CircularThermostatCard extends HTMLElement {
       show_fan: false,
       show_swing: false,
       show_preset: false,
+      show_glow: false,
+      send_delay: 2000,
       ...config,
     };
     this._built = false;
@@ -207,6 +211,12 @@ class CircularThermostatCard extends HTMLElement {
     this._el.track.style.strokeWidth = GEO.sw;
     this._el.value.style.strokeWidth = GEO.sw;
 
+    // Halo lumineux derrière le cadran (option show_glow, désactivé par défaut)
+    this._el.glowc.style.display = this._config.show_glow ? '' : 'none';
+
+    // Délai d'envoi de la consigne après un +/-
+    this._delay = Math.max(0, Number(this._config.send_delay ?? 2000) || 0);
+
     // Évènements
     this._el.minus.addEventListener('click', () => this._bump(-1));
     this._el.plus.addEventListener('click', () => this._bump(1));
@@ -255,7 +265,12 @@ class CircularThermostatCard extends HTMLElement {
     const step = a.target_temp_step ?? 0.5;
     let target = a.temperature;
     if (target == null) target = a.target_temp_low ?? a.target_temp_high ?? min;
-    if (this._dragging && this._pending != null) target = this._pending;
+    // Consigne locale optimiste : affichée tout de suite, l'état HA peut arriver en retard
+    if (this._pending != null) {
+      const confirmed = !this._dragging && !this._sendTimer && Math.abs((a.temperature ?? NaN) - this._pending) < 1e-6;
+      if (confirmed) this._pending = null;
+      else target = this._pending;
+    }
 
     // Couleurs / dégradés
     E.g0.setAttribute('stop-color', colors[0]);
@@ -362,12 +377,43 @@ class CircularThermostatCard extends HTMLElement {
     const step = a.target_temp_step ?? 0.5;
     const min = a.min_temp ?? 7;
     const max = a.max_temp ?? 35;
-    let target = a.temperature ?? a.target_temp_low ?? min;
-    target = Math.min(max, Math.max(min, target + dir * step));
+    const base = this._pending ?? a.temperature ?? a.target_temp_low ?? min;
+    let target = Math.min(max, Math.max(min, base + dir * step));
+    target = Math.round(target / step) * step;
+    this._scheduleTemp(target);
+  }
+
+  // Envoi différé : la consigne n'est transmise qu'une fois, après la dernière tape
+  _scheduleTemp(t) {
+    this._pending = t;
+    this._update();
+    clearTimeout(this._sendTimer);
+    this._sendTimer = setTimeout(() => {
+      this._sendTimer = null;
+      this._sendTemp(t);
+    }, this._delay ?? 2000);
+  }
+
+  _sendTemp(t) {
+    clearTimeout(this._sendTimer);
+    this._sendTimer = null;
     this._hass.callService('climate', 'set_temperature', {
       entity_id: this._config.entity,
-      temperature: Math.round(target / step) * step,
+      temperature: t,
     });
+    // Filet de sécurité : si l'appareil ne confirme pas, on relâche la consigne locale
+    clearTimeout(this._releaseTimer);
+    this._releaseTimer = setTimeout(() => {
+      if (this._pending === t) {
+        this._pending = null;
+        this._update();
+      }
+    }, 10000);
+  }
+
+  disconnectedCallback() {
+    clearTimeout(this._sendTimer);
+    clearTimeout(this._releaseTimer);
   }
 
   _rowClick(e, service, paramKey) {
@@ -410,10 +456,7 @@ class CircularThermostatCard extends HTMLElement {
       this._pending = t;
       this._update();
       if (commit) {
-        this._hass.callService('climate', 'set_temperature', {
-          entity_id: this._config.entity,
-          temperature: t,
-        });
+        this._sendTemp(t);
       }
     };
     const move = (e) => {
@@ -425,7 +468,6 @@ class CircularThermostatCard extends HTMLElement {
       window.removeEventListener('pointerup', up);
       apply(e, true);
       this._dragging = false;
-      this._pending = null;
     };
     svg.addEventListener('pointerdown', (e) => {
       // ne déclenche que près de l'arc / du bouton
@@ -524,4 +566,4 @@ window.customCards.push({
   preview: false,
 });
 
-console.info('%c CIRCULAR-THERMOSTAT %c v1.0 ', 'background:#ff6a4d;color:#fff;border-radius:3px 0 0 3px', 'background:#333;color:#fff;border-radius:0 3px 3px 0');
+console.info('%c CIRCULAR-THERMOSTAT %c v1.2 ', 'background:#ff6a4d;color:#fff;border-radius:3px 0 0 3px', 'background:#333;color:#fff;border-radius:0 3px 3px 0');
