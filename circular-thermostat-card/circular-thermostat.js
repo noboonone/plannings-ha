@@ -109,6 +109,19 @@ class CircularThermostatCard extends HTMLElement {
     this._sig = {};
   }
 
+  _ringVisible() {
+    try {
+      const v = localStorage.getItem('ct_ring_' + this._config.entity);
+      if (v !== null) return v === '1';
+    } catch (e) {}
+    return this._config.show_ring === true;
+  }
+
+  _applyRing() {
+    this._el.dial.classList.toggle('ringless', !this._ringVisible());
+    this._el.more.title = this._ringVisible() ? 'Masquer le cercle de réglage' : 'Afficher le cercle de réglage';
+  }
+
   set hass(hass) {
     this._hass = hass;
     if (!this._built) this._build();
@@ -126,7 +139,7 @@ class CircularThermostatCard extends HTMLElement {
       <style>${this._css()}</style>
       <ha-card>
         <div class="header">
-          <span class="ttl"><span class="title"></span><span class="ver">1.4</span></span>
+          <span class="title"></span>
           <ha-icon class="more" icon="mdi:dots-vertical"></ha-icon>
         </div>
 
@@ -213,8 +226,13 @@ class CircularThermostatCard extends HTMLElement {
     this._el.track.style.strokeWidth = GEO.sw;
     this._el.value.style.strokeWidth = GEO.sw;
 
-    // Anneau de réglage (option show_ring, masqué par défaut)
-    this._el.dial.classList.toggle('ringless', !this._config.show_ring);
+    // Anneau de réglage : état mémorisé par entité, bascule au clic sur le menu
+    this._applyRing();
+    this._el.more.addEventListener('click', () => {
+      const now = this._ringVisible();
+      try { localStorage.setItem('ct_ring_' + this._config.entity, now ? '0' : '1'); } catch (e) {}
+      this._applyRing();
+    });
 
     // Halo lumineux derrière le cadran (option show_glow, désactivé par défaut)
     this._el.glowc.style.display = this._config.show_glow ? '' : 'none';
@@ -495,8 +513,6 @@ class CircularThermostatCard extends HTMLElement {
         box-shadow: none;
       }
       .header { display:flex; align-items:center; justify-content:space-between; padding:2px 6px 4px; }
-      .ttl { display:flex; align-items:baseline; gap:6px; }
-      .ver { font-size:10px; opacity:.55; color: var(--secondary-text-color, #aaa); }
       .title { font-size:16px; font-weight:500; color: var(--primary-text-color, #fff); }
       .more { color: var(--secondary-text-color, #aaa); cursor:pointer; --mdc-icon-size:22px; }
       .warn { display:flex; align-items:center; gap:6px; color:#ff5c5c; font-size:13px; padding:4px 6px; }
@@ -577,4 +593,4 @@ window.customCards.push({
   preview: false,
 });
 
-console.info('%c CIRCULAR-THERMOSTAT %c v1.4 ', 'background:#ff6a4d;color:#fff;border-radius:3px 0 0 3px', 'background:#333;color:#fff;border-radius:0 3px 3px 0');
+console.info('%c CIRCULAR-THERMOSTAT %c v1.5 ', 'background:#ff6a4d;color:#fff;border-radius:3px 0 0 3px', 'background:#333;color:#fff;border-radius:0 3px 3px 0');
