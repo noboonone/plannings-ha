@@ -125,7 +125,7 @@ class CircularThermostatCard extends HTMLElement {
       <style>${this._css()}</style>
       <ha-card>
         <div class="header">
-          <span class="title"></span>
+          <span class="ttl"><span class="title"></span><span class="ver">1.3</span></span>
           <ha-icon class="more" icon="mdi:dots-vertical"></ha-icon>
         </div>
 
@@ -487,8 +487,11 @@ class CircularThermostatCard extends HTMLElement {
         padding:14px 12px 16px;
         background: var(--ha-card-background, var(--card-background-color, #1c1c1e));
         border-radius: var(--ha-card-border-radius, 16px);
+        box-shadow: none;
       }
       .header { display:flex; align-items:center; justify-content:space-between; padding:2px 6px 4px; }
+      .ttl { display:flex; align-items:baseline; gap:6px; }
+      .ver { font-size:10px; opacity:.55; color: var(--secondary-text-color, #aaa); }
       .title { font-size:16px; font-weight:500; color: var(--primary-text-color, #fff); }
       .more { color: var(--secondary-text-color, #aaa); cursor:pointer; --mdc-icon-size:22px; }
       .warn { display:flex; align-items:center; gap:6px; color:#ff5c5c; font-size:13px; padding:4px 6px; }
@@ -498,7 +501,7 @@ class CircularThermostatCard extends HTMLElement {
       svg { display:block; width:100%; height:auto; touch-action:none; }
       .track { stroke: #2e2e2e; stroke-linecap:round; }
       .value { stroke-linecap:round; transition: d .15s ease; }
-      .knob { stroke: rgba(0,0,0,.35); stroke-width:1.5; filter: drop-shadow(0 1px 3px rgba(0,0,0,.5)); }
+      .knob { stroke: rgba(0,0,0,.35); stroke-width:1.5; }
 
       .center {
         position:absolute; inset:0; display:flex; flex-direction:column;
@@ -566,4 +569,4 @@ window.customCards.push({
   preview: false,
 });
 
-console.info('%c CIRCULAR-THERMOSTAT %c v1.2 ', 'background:#ff6a4d;color:#fff;border-radius:3px 0 0 3px', 'background:#333;color:#fff;border-radius:0 3px 3px 0');
+console.info('%c CIRCULAR-THERMOSTAT %c v1.3 ', 'background:#ff6a4d;color:#fff;border-radius:3px 0 0 3px', 'background:#333;color:#fff;border-radius:0 3px 3px 0');
